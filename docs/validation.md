@@ -7,10 +7,10 @@ copy was removed after the test; the lab sources were not modified.
 
 | File | Imports before | Imports after | Tool time (warm) | Lean result |
 |---|---:|---:|---:|---|
-| `T132_AffinePortal.lean` | 3 | 2 | 0.66 s | exit 0, 8.4 s |
-| `C133_ThreeSmooth.lean` | 3 | 2 + TY001 | 0.90 s | exit 0, 7.9 s |
-| `T131_YoungSchurRG.lean` | 8 | 2 | 0.63 s | exit 0, 36 s |
-| `oeis-a350072.R2.H1_Core.lean` | 13 | 2 | 0.81 s | exit 0, 65 s |
+| `T132_AffinePortal.lean` | 3 | 2 | 0.23 s | exit 0, 8.4 s |
+| `C133_ThreeSmooth.lean` | 3 | 2 + TY001 | 0.19 s | exit 0, 7.9 s |
+| `T131_YoungSchurRG.lean` | 8 | 2 | 0.19 s | exit 0, 36 s |
+| `oeis-a350072.R2.H1_Core.lean` | 13 | 2 | 0.19 s | exit 0, 65 s |
 
 What changed:
 
@@ -34,9 +34,10 @@ core tactic), skips modules absent from an indexed Mathlib, and keeps the
 umbrella only for a real module that exists but has no built `.olean`. T131 now
 splits cleanly to two imports and compiles.
 
-The cache is a 74 MB package index. Local `lean/` files are re-scanned and
-merged on every run; editing a proof no longer rebuilds the package index.
-Warm runs take about 0.6-0.9 s, including the local merge.
+The cache is a 5.2 MB zstd-compressed package index (38 MB logical). Local
+`lean/` files are re-scanned and merged on every run; editing a proof no longer
+rebuilds the package index. Warm runs take about 0.19-0.25 s, including
+decompression, the local merge and the binary-search symbol lookup.
 
 These are four spot checks, not a proof over every file. For a batch, run:
 

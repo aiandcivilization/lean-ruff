@@ -66,7 +66,7 @@ pub fn check(
     diagnostics: &mut Vec<Diagnostic>,
     options: CheckOptions,
 ) {
-    if index.all_known_symbols.is_empty() {
+    if index.symbols.is_empty() {
         return;
     }
     let mut seen_ranges = HashSet::new();
@@ -76,8 +76,12 @@ pub fn check(
             continue;
         }
 
-        if let Some(replacement) = index.deprecated_renames.get(token.text.as_str()) {
-            if replacement != &token.text && index.all_known_symbols.contains(replacement) {
+        let deprecated_replacement = index
+            .symbol_id(&token.text)
+            .and_then(|old_id| index.deprecated_renames.get(&old_id).copied())
+            .map(|new_id| index.symbol_name(new_id));
+        if let Some(replacement) = deprecated_replacement {
+            if replacement != token.text.as_str() && index.knows_symbol(replacement) {
                 diagnostics.push(
                     Diagnostic::new(
                         "TY001",
@@ -88,19 +92,14 @@ pub fn check(
                             token.text
                         ),
                     )
-                    .with_fix(Fix::safe(Edit::replacement(
-                        token.range,
-                        replacement.clone(),
-                    ))),
+                    .with_fix(Fix::safe(Edit::replacement(token.range, replacement))),
                 );
                 continue;
             }
         }
 
         if let Some((_, replacement)) = KNOWN_RENAMES.iter().find(|(old, _)| *old == token.text) {
-            if !index.all_known_symbols.contains(&token.text)
-                && index.all_known_symbols.contains(*replacement)
-            {
+            if !index.knows_symbol(&token.text) && index.knows_symbol(replacement) {
                 diagnostics.push(
                     Diagnostic::new(
                         "TY001",
@@ -119,9 +118,7 @@ pub fn check(
 
         if NEEDS_ZERO_SUFFIX.contains(&token.text.as_str()) {
             let with_zero = format!("{}₀", token.text);
-            if !index.all_known_symbols.contains(&token.text)
-                && index.all_known_symbols.contains(&with_zero)
-            {
+            if !index.knows_symbol(&token.text) && index.knows_symbol(&with_zero) {
                 diagnostics.push(
                     Diagnostic::new(
                         "TY001",
@@ -149,7 +146,7 @@ pub fn check(
         if !QUALIFIED_NAMESPACES.contains(&namespace)
             || short.len() < 8
             || token.text.matches('.').count() != 1
-            || index.all_known_symbols.contains(&token.text)
+            || index.knows_symbol(&token.text)
         {
             continue;
         }
@@ -176,14 +173,7 @@ mod tests {
     use crate::lexer::lex_file;
 
     fn index_with(symbols: &[&str]) -> WorkspaceIndex {
-        let mut index = WorkspaceIndex::empty();
-        index.all_known_symbols = symbols.iter().map(|value| (*value).to_string()).collect();
-        for (position, symbol) in symbols.iter().enumerate() {
-            index
-                .symbol_to_lightest_module
-                .insert((*symbol).to_string(), position as u32);
-        }
-        index
+        WorkspaceIndex::synthetic(symbols)
     }
 
     fn run(source: &str, index: &WorkspaceIndex) -> Vec<Diagnostic> {
@@ -235,11 +225,17 @@ mod tests {
 
     #[test]
     fn rewrites_a_deprecated_alias() {
-        let mut index = index_with(&["Nat.prod_factorization_pow_eq_self"]);
-        index.deprecated_renames.insert(
-            "Nat.factorization_prod_pow_eq_self".to_string(),
-            "Nat.prod_factorization_pow_eq_self".to_string(),
-        );
+        let mut index = index_with(&[
+            "Nat.factorization_prod_pow_eq_self",
+            "Nat.prod_factorization_pow_eq_self",
+        ]);
+        let old_id = index
+            .symbol_id("Nat.factorization_prod_pow_eq_self")
+            .expect("old symbol");
+        let new_id = index
+            .symbol_id("Nat.prod_factorization_pow_eq_self")
+            .expect("new symbol");
+        index.deprecated_renames.insert(old_id, new_id);
         let diagnostics = run("#check Nat.factorization_prod_pow_eq_self\n", &index);
         let diagnostic = diagnostics.iter().find(|d| d.code == "TY001").unwrap();
         assert_eq!(

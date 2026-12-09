@@ -139,13 +139,20 @@ table as a fallback when the old name is absent and the replacement is present.
 
 ## Cache
 
-The cache is a `bincode` serialization of `WorkspaceIndex` at:
+The cache is a **zstd-compressed** `bincode` serialization of the package
+`WorkspaceIndex` at:
 
 ```text
 .autoresearch/lean_ruff_index.bin
 ```
 
-It is a **package-only** index and carries `cache_version` (currently `4`).
+It is a **package-only** index and carries `cache_version` (currently `6`).
+The symbol table is compact: one `symbols: Vec<String>`, `SymbolId` (`u32`)
+values everywhere, a `Vec<ModuleId>` provider table, a bitset for ambiguous
+short names, and a small map for the local symbols appended after the sorted
+package prefix. The package prefix is binary-searched; the 200k-entry
+`HashMap<String, SymbolId>` is gone. On the reference lab the file is 5.2 MB
+compressed (38 MB logical).
 A cache is reused only when both of these match:
 
 - the cache version,

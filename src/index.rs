@@ -17,8 +17,9 @@ use sha2::{Digest, Sha256};
 use crate::metadata;
 
 pub type ModuleId = u32;
+pub type SymbolId = u32;
 
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 6;
 
 /// A compact set of module ids, one bit per module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,20 +115,29 @@ pub struct WorkspaceIndex {
     /// following imports, excluding `u` itself.
     pub strict_ancestors: Vec<BitSet>,
     pub module_weight: Vec<u32>,
-    pub module_symbols: Vec<Vec<String>>,
+    /// Unique symbol names. The index in this vector is the `SymbolId`.
+    /// The first `package_symbol_count` entries are sorted and binary-searched.
+    pub symbols: Vec<String>,
+    /// Number of package symbols at the start of `symbols`.
+    #[serde(skip)]
+    pub package_symbol_count: usize,
+    /// Local symbols appended after the package prefix.
+    #[serde(skip)]
+    pub local_symbol_to_id: HashMap<String, SymbolId>,
+    pub module_symbols: Vec<Vec<SymbolId>>,
     pub module_has_instance: Vec<bool>,
     pub module_has_notation: Vec<bool>,
     /// True when the module's built `.olean` exists in the workspace. An
     /// umbrella split must not add a module Lean cannot load.
     pub module_has_olean: Vec<bool>,
-    pub symbol_to_lightest_module: HashMap<String, ModuleId>,
-    pub ambiguous_symbols: HashSet<String>,
-    pub all_known_symbols: HashSet<String>,
-    /// Old name -> new name extracted from `@[deprecated]` attributes.
-    pub deprecated_renames: HashMap<String, String>,
-    /// Full names grouped by their last namespace, used by the opt-in
-    /// Levenshtein suggestion rule without scanning every Mathlib symbol.
-    pub symbols_by_namespace: HashMap<String, Vec<String>>,
+    /// Lightest module exporting each symbol; `u32::MAX` when unknown.
+    pub symbol_to_lightest_module: Vec<ModuleId>,
+    /// Symbols exported by more than one module.
+    pub ambiguous_symbols: BitSet,
+    /// Old symbol id -> new symbol id from `@[deprecated]`.
+    pub deprecated_renames: HashMap<SymbolId, SymbolId>,
+    /// Symbol ids grouped by their last namespace.
+    pub symbols_by_namespace: HashMap<String, Vec<SymbolId>>,
 }
 
 impl WorkspaceIndex {
@@ -141,13 +151,15 @@ impl WorkspaceIndex {
             module_to_id: HashMap::new(),
             strict_ancestors: Vec::new(),
             module_weight: Vec::new(),
+            symbols: Vec::new(),
+            package_symbol_count: 0,
+            local_symbol_to_id: HashMap::new(),
             module_symbols: Vec::new(),
             module_has_instance: Vec::new(),
             module_has_notation: Vec::new(),
             module_has_olean: Vec::new(),
-            symbol_to_lightest_module: HashMap::new(),
-            ambiguous_symbols: HashSet::new(),
-            all_known_symbols: HashSet::new(),
+            symbol_to_lightest_module: Vec::new(),
+            ambiguous_symbols: BitSet::default(),
             deprecated_renames: HashMap::new(),
             symbols_by_namespace: HashMap::new(),
         }
@@ -164,11 +176,15 @@ impl WorkspaceIndex {
         let cache_path = cache_path(repo_root);
 
         let packages = match fs::read(&cache_path) {
-            Ok(bytes) => match bincode::deserialize::<Self>(&bytes) {
-                Ok(cached)
+            Ok(bytes) => match zstd::stream::decode_all(bytes.as_slice())
+                .ok()
+                .and_then(|decoded| bincode::deserialize::<Self>(&decoded).ok())
+            {
+                Some(mut cached)
                     if cached.cache_version == CACHE_VERSION
                         && cached.manifest_hash == manifest_hash =>
                 {
+                    cached.rebuild_symbol_map();
                     cached
                 }
                 _ => Self::build_packages_and_save(repo_root, manifest_hash, &cache_path),
@@ -206,7 +222,9 @@ impl WorkspaceIndex {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(encoded) = bincode::serialize(&index) {
-            let _ = fs::write(cache_path, encoded);
+            if let Ok(compressed) = zstd::stream::encode_all(encoded.as_slice(), 10) {
+                let _ = fs::write(cache_path, compressed);
+            }
         }
         index
     }
@@ -248,53 +266,76 @@ impl WorkspaceIndex {
         let strict_ancestors = compute_ancestors(&direct);
         let module_weight: Vec<u32> = strict_ancestors.iter().map(BitSet::count_ones).collect();
 
-        let module_symbols: Vec<Vec<String>> = parsed
+        let mut all_symbols: HashSet<String> = HashSet::new();
+        for (_, file) in &parsed {
+            for symbol in &file.declarations {
+                all_symbols.insert(symbol.clone());
+            }
+        }
+        let mut symbols: Vec<String> = all_symbols.into_iter().collect();
+        symbols.sort_unstable();
+        let parsed_symbol_count = symbols.len();
+        let symbol_to_id: HashMap<String, SymbolId> = symbols
+            .iter()
+            .enumerate()
+            .map(|(id, symbol)| (symbol.clone(), id as SymbolId))
+            .collect();
+
+        let module_symbols: Vec<Vec<SymbolId>> = parsed
             .iter()
             .map(|(_, file)| {
-                let mut symbols = file.declarations.clone();
-                symbols.sort_unstable();
-                symbols.dedup();
-                symbols
+                let mut ids: Vec<SymbolId> = file
+                    .declarations
+                    .iter()
+                    .filter_map(|symbol| symbol_to_id.get(symbol).copied())
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids
             })
             .collect();
 
-        let mut symbol_to_lightest_module = HashMap::new();
-        let mut ambiguous_symbols = HashSet::new();
-        let mut all_known_symbols = HashSet::new();
-        let mut symbols_by_namespace: HashMap<String, Vec<String>> = HashMap::new();
-
-        for (id, symbols) in module_symbols.iter().enumerate() {
-            let id = id as ModuleId;
-            for symbol in symbols {
-                all_known_symbols.insert(symbol.clone());
-                if let Some((namespace, _)) = symbol.rsplit_once('.') {
-                    symbols_by_namespace
-                        .entry(namespace.to_string())
-                        .or_default()
-                        .push(symbol.clone());
-                }
-                match symbol_to_lightest_module.get(symbol).copied() {
-                    Some(current) => {
-                        ambiguous_symbols.insert(symbol.clone());
-                        if module_weight[id as usize] < module_weight[current as usize] {
-                            symbol_to_lightest_module.insert(symbol.clone(), id);
-                        }
-                    }
-                    None => {
-                        symbol_to_lightest_module.insert(symbol.clone(), id);
+        let mut symbol_to_lightest_module: Vec<ModuleId> = vec![u32::MAX; symbols.len()];
+        let mut ambiguous_symbols = BitSet::new(symbols.len());
+        for (module_id, ids) in module_symbols.iter().enumerate() {
+            let weight = module_weight[module_id];
+            for &symbol_id in ids {
+                let current = symbol_to_lightest_module[symbol_id as usize];
+                if current == u32::MAX {
+                    symbol_to_lightest_module[symbol_id as usize] = module_id as ModuleId;
+                } else {
+                    ambiguous_symbols.insert(symbol_id);
+                    if weight < module_weight[current as usize] {
+                        symbol_to_lightest_module[symbol_id as usize] = module_id as ModuleId;
                     }
                 }
             }
         }
-        for symbols in symbols_by_namespace.values_mut() {
-            symbols.sort_unstable();
-            symbols.dedup();
+
+        let mut symbols_by_namespace: HashMap<String, Vec<SymbolId>> = HashMap::new();
+        for (id, symbol) in symbols.iter().enumerate() {
+            if let Some((namespace, _)) = symbol.rsplit_once('.') {
+                symbols_by_namespace
+                    .entry(namespace.to_string())
+                    .or_default()
+                    .push(id as SymbolId);
+            }
+        }
+        for ids in symbols_by_namespace.values_mut() {
+            ids.sort_unstable();
+            ids.dedup();
         }
 
         let mut deprecated_renames = HashMap::new();
         for (_, file) in &parsed {
             for (old_name, new_name) in &file.deprecated {
-                deprecated_renames.insert(old_name.clone(), new_name.clone());
+                if let (Some(&old_id), Some(&new_id)) =
+                    (symbol_to_id.get(old_name), symbol_to_id.get(new_name))
+                {
+                    if old_id != new_id {
+                        deprecated_renames.insert(old_id, new_id);
+                    }
+                }
             }
         }
 
@@ -306,13 +347,15 @@ impl WorkspaceIndex {
             module_to_id,
             strict_ancestors,
             module_weight,
+            symbols,
+            package_symbol_count: parsed_symbol_count,
+            local_symbol_to_id: HashMap::new(),
             module_symbols,
             module_has_instance: parsed.iter().map(|(_, file)| file.has_instance).collect(),
             module_has_notation: parsed.iter().map(|(_, file)| file.has_notation).collect(),
             module_has_olean: modules.iter().map(|(_, _, has_olean)| *has_olean).collect(),
             symbol_to_lightest_module,
             ambiguous_symbols,
-            all_known_symbols,
             deprecated_renames,
             symbols_by_namespace,
         }
@@ -325,14 +368,47 @@ impl WorkspaceIndex {
             .map_or("", String::as_str)
     }
 
+    #[must_use]
+    pub fn symbol_id(&self, symbol: &str) -> Option<SymbolId> {
+        if let Some(&id) = self.local_symbol_to_id.get(symbol) {
+            return Some(id);
+        }
+        let prefix = self
+            .symbols
+            .get(..self.package_symbol_count)
+            .unwrap_or(self.symbols.as_slice());
+        prefix
+            .binary_search_by(|candidate| candidate.as_str().cmp(symbol))
+            .ok()
+            .map(|index| index as SymbolId)
+    }
+
+    #[must_use]
+    pub fn symbol_name(&self, id: SymbolId) -> &str {
+        self.symbols.get(id as usize).map_or("", String::as_str)
+    }
+
+    #[must_use]
+    pub fn knows_symbol(&self, symbol: &str) -> bool {
+        self.symbol_id(symbol).is_some()
+    }
+
+    /// Rebuild the lookup after loading a package-only cache.
+    pub fn rebuild_symbol_map(&mut self) {
+        self.package_symbol_count = self.symbols.len();
+        self.local_symbol_to_id.clear();
+    }
+
     /// Return the lightest module exporting `symbol`, unless a short name is
     /// ambiguous across several modules.
     #[must_use]
     pub fn provider_of(&self, symbol: &str) -> Option<ModuleId> {
-        if !symbol.contains('.') && self.ambiguous_symbols.contains(symbol) {
+        let symbol_id = self.symbol_id(symbol)?;
+        if !symbol.contains('.') && self.ambiguous_symbols.contains(symbol_id) {
             return None;
         }
-        self.symbol_to_lightest_module.get(symbol).copied()
+        let module = *self.symbol_to_lightest_module.get(symbol_id as usize)?;
+        (module != u32::MAX).then_some(module)
     }
 
     #[must_use]
@@ -342,11 +418,15 @@ impl WorkspaceIndex {
             return None;
         }
         let mut best: Option<(usize, usize, &str)> = None;
-        let candidates: Vec<&String> = self.symbols_by_namespace.get(namespace).map_or_else(
-            || self.all_known_symbols.iter().collect(),
-            |symbols| symbols.iter().collect(),
-        );
-        for candidate in candidates {
+        let candidate_ids: Vec<SymbolId> = self
+            .symbols_by_namespace
+            .get(namespace)
+            .cloned()
+            .unwrap_or_else(|| (0..self.symbols.len() as SymbolId).collect());
+        for id in candidate_ids {
+            let Some(candidate) = self.symbols.get(id as usize).map(String::as_str) else {
+                continue;
+            };
             let Some(short) = candidate
                 .strip_prefix(namespace)
                 .and_then(|value| value.strip_prefix('.'))
@@ -360,12 +440,25 @@ impl WorkspaceIndex {
             if distance > 2 {
                 continue;
             }
-            let rank = (distance, short.len(), candidate.as_str());
+            let rank = (distance, short.len(), candidate);
             if best.is_none_or(|current| rank < current) {
                 best = Some(rank);
             }
         }
         best.map(|(_, _, symbol)| symbol.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(symbols: &[&str]) -> Self {
+        let mut index = Self::empty();
+        let mut names: Vec<String> = symbols.iter().map(|symbol| (*symbol).to_string()).collect();
+        names.sort_unstable();
+        names.dedup();
+        index.symbols = names;
+        index.package_symbol_count = index.symbols.len();
+        index.symbol_to_lightest_module = vec![0; index.symbols.len()];
+        index.ambiguous_symbols = BitSet::new(index.symbols.len());
+        index
     }
 }
 
@@ -401,6 +494,20 @@ fn merge_local(
     let package_count = packages.id_to_module.len();
     let local_count = local.len();
     let total = package_count + local_count;
+    let package_symbol_count = packages.symbols.len();
+
+    // Append the symbols declared by local modules. Package ids are preserved
+    // so every cached bitset and symbol id stays valid.
+    for module in &local {
+        for symbol in &module.metadata.declarations {
+            if packages.symbol_id(symbol).is_none() {
+                let id = packages.symbols.len() as SymbolId;
+                packages.symbols.push(symbol.clone());
+                packages.local_symbol_to_id.insert(symbol.clone(), id);
+                packages.symbol_to_lightest_module.push(u32::MAX);
+            }
+        }
+    }
 
     packages
         .id_to_module
@@ -408,10 +515,15 @@ fn merge_local(
     for (offset, module) in local.iter().enumerate() {
         let id = (package_count + offset) as ModuleId;
         packages.module_to_id.insert(module.name.clone(), id);
-        let mut symbols = module.metadata.declarations.clone();
-        symbols.sort_unstable();
-        symbols.dedup();
-        packages.module_symbols.push(symbols);
+        let mut ids: Vec<SymbolId> = module
+            .metadata
+            .declarations
+            .iter()
+            .filter_map(|symbol| packages.symbol_id(symbol))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        packages.module_symbols.push(ids);
         packages
             .module_has_instance
             .push(module.metadata.has_instance);
@@ -508,44 +620,48 @@ fn merge_local(
         packages.strict_ancestors[id] = visited;
     }
 
-    for (offset, module) in local.iter().enumerate() {
+    for offset in 0..local_count {
         let id = (package_count + offset) as ModuleId;
-        for symbol in &module.metadata.declarations {
-            packages.all_known_symbols.insert(symbol.clone());
-            if let Some((namespace, _)) = symbol.rsplit_once('.') {
-                packages
-                    .symbols_by_namespace
-                    .entry(namespace.to_string())
-                    .or_default()
-                    .push(symbol.clone());
-            }
-            match packages.symbol_to_lightest_module.get(symbol).copied() {
-                Some(current) => {
-                    packages.ambiguous_symbols.insert(symbol.clone());
-                    if packages.module_weight[id as usize]
-                        < packages.module_weight[current as usize]
-                    {
-                        packages
-                            .symbol_to_lightest_module
-                            .insert(symbol.clone(), id);
-                    }
-                }
-                None => {
-                    packages
-                        .symbol_to_lightest_module
-                        .insert(symbol.clone(), id);
+        let weight = packages.module_weight[id as usize];
+        let symbol_ids = packages.module_symbols[id as usize].clone();
+        for symbol_id in symbol_ids {
+            let current = packages.symbol_to_lightest_module[symbol_id as usize];
+            if current == u32::MAX {
+                packages.symbol_to_lightest_module[symbol_id as usize] = id;
+            } else {
+                packages.ambiguous_symbols.insert(symbol_id);
+                if weight < packages.module_weight[current as usize] {
+                    packages.symbol_to_lightest_module[symbol_id as usize] = id;
                 }
             }
-        }
-        for (old_name, new_name) in &module.metadata.deprecated {
-            packages
-                .deprecated_renames
-                .insert(old_name.clone(), new_name.clone());
         }
     }
-    for symbols in packages.symbols_by_namespace.values_mut() {
-        symbols.sort_unstable();
-        symbols.dedup();
+
+    for offset in 0..(packages.symbols.len() - package_symbol_count) {
+        let id = (package_symbol_count + offset) as SymbolId;
+        let symbol = &packages.symbols[id as usize];
+        if let Some((namespace, _)) = symbol.rsplit_once('.') {
+            packages
+                .symbols_by_namespace
+                .entry(namespace.to_string())
+                .or_default()
+                .push(id);
+        }
+    }
+    for module in &local {
+        for (old_name, new_name) in &module.metadata.deprecated {
+            if let (Some(old_id), Some(new_id)) =
+                (packages.symbol_id(old_name), packages.symbol_id(new_name))
+            {
+                if old_id != new_id {
+                    packages.deprecated_renames.insert(old_id, new_id);
+                }
+            }
+        }
+    }
+    for ids in packages.symbols_by_namespace.values_mut() {
+        ids.sort_unstable();
+        ids.dedup();
     }
 
     packages.local_fingerprint = local_fingerprint;
@@ -850,7 +966,7 @@ mod tests {
         let dir = workspace();
         let root = dir.path();
         let first = WorkspaceIndex::load_or_build(root);
-        assert!(first.all_known_symbols.contains("local_foo"));
+        assert!(first.knows_symbol("local_foo"));
 
         write(
             root,
@@ -858,14 +974,15 @@ mod tests {
             "import Mathlib.Data.Real.Basic\ntheorem local_bar : True := trivial\n",
         );
         let second = WorkspaceIndex::load_or_build(root);
-        assert!(second.all_known_symbols.contains("local_bar"));
+        assert!(second.knows_symbol("local_bar"));
         assert!(second
             .id_to_module
             .iter()
             .any(|module| module == "Core.Example"));
 
         let bytes = fs::read(cache_path(root)).expect("package cache");
-        let cached: WorkspaceIndex = bincode::deserialize(&bytes).expect("decode cache");
+        let decoded = zstd::stream::decode_all(bytes.as_slice()).expect("decompress cache");
+        let cached: WorkspaceIndex = bincode::deserialize(&decoded).expect("decode cache");
         assert!(
             !cached
                 .id_to_module
