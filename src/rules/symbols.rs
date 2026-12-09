@@ -24,6 +24,10 @@ const KNOWN_RENAMES: &[(&str, &str)] = &[
         "ZMod.natCast_eq_zero_iff",
     ),
     ("Nat.mul_lt_mul'", "Nat.mul_lt_mul_of_pos_left"),
+    (
+        "Nat.factorization_prod_pow_eq_self",
+        "Nat.prod_factorization_pow_eq_self",
+    ),
 ];
 
 /// Lemmas that moved to a `₀` (group-with-zero) variant in Mathlib 4.
@@ -70,6 +74,27 @@ pub fn check(
     for token in &lexed.idents {
         if !seen_ranges.insert(token.range.start.0) {
             continue;
+        }
+
+        if let Some(replacement) = index.deprecated_renames.get(token.text.as_str()) {
+            if replacement != &token.text && index.all_known_symbols.contains(replacement) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "TY001",
+                        Severity::Warning,
+                        token.range,
+                        format!(
+                            "`{}` is marked `@[deprecated]` in Mathlib: use `{replacement}`",
+                            token.text
+                        ),
+                    )
+                    .with_fix(Fix::safe(Edit::replacement(
+                        token.range,
+                        replacement.clone(),
+                    ))),
+                );
+                continue;
+            }
         }
 
         if let Some((_, replacement)) = KNOWN_RENAMES.iter().find(|(old, _)| *old == token.text) {
@@ -206,6 +231,21 @@ mod tests {
         let index = index_with(&["Nat.squarefree_iff_prime_squarefree"]);
         let diagnostics = run("#check Nat.succ\n", &index);
         assert!(!diagnostics.iter().any(|d| d.code == "TY001"));
+    }
+
+    #[test]
+    fn rewrites_a_deprecated_alias() {
+        let mut index = index_with(&["Nat.prod_factorization_pow_eq_self"]);
+        index.deprecated_renames.insert(
+            "Nat.factorization_prod_pow_eq_self".to_string(),
+            "Nat.prod_factorization_pow_eq_self".to_string(),
+        );
+        let diagnostics = run("#check Nat.factorization_prod_pow_eq_self\n", &index);
+        let diagnostic = diagnostics.iter().find(|d| d.code == "TY001").unwrap();
+        assert_eq!(
+            diagnostic.fix.as_ref().unwrap().edits[0].content,
+            "Nat.prod_factorization_pow_eq_self"
+        );
     }
 
     #[test]

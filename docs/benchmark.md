@@ -18,7 +18,7 @@ one development machine. Treat them as an order of magnitude, not a guarantee.
 |---|---|
 | First index build, cold disk | about 24 s |
 | Full run with a cached index | 0.5 to 0.9 s |
-| Cache file size | about 73 MB |
+| Cache file size | about 74 MB |
 
 The cached range is full-process wall time for all 67 files, not per-file
 latency. The first run is slower because it reads the Mathlib source tree,
@@ -61,22 +61,23 @@ The cold path does all of this:
 4. Build the symbol map and namespace groups.
 5. Serialize the index with bincode.
 
-The cached path skips steps 1 to 5. It deserializes the index, masks and lexes
-the 67 files being linted, runs the rules, and prints diagnostics.
+The cached path skips the package scan. It deserializes the package index,
+scans and merges the local `lean/` tree (about 67 files), masks and lexes the
+files being linted, runs the rules, and prints diagnostics.
 
 ## Cache hit conditions
 
-The cache is reused only when all of these match:
+The package cache is reused when both of these match:
 
 - cache format version,
 - `lake-manifest.json`, `lean-toolchain`, `lakefile.toml` and `lakefile.lean`,
-- the local fingerprint of every `.lean` file under `lean/` (path, mtime and
-  size).
+- the local `lean/` tree is **not** part of the key; it is re-scanned and
+  merged at runtime.
 
-Editing a local file rebuilds the index on the next run. Editing a file under
-`.lake/packages/` does not change the fingerprint unless the Lake manifest,
-toolchain or lakefile also changes. Delete the cache after editing a package in
-place; `--no-cache` bypasses it for one run.
+Editing a local file does not rebuild the package cache. Editing a file under
+`.lake/packages/` is still not detected unless the Lake manifest, toolchain or
+lakefile also changes. Delete the cache after editing a package in place;
+`--no-cache` rebuilds in memory for one run.
 
 ## Caveats
 

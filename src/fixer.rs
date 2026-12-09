@@ -127,7 +127,18 @@ pub fn fix_file_loop_with_options(
     let mut diagnostics = check_source_with_options(&current, index, options);
     let mut applied = 0usize;
 
-    for _ in 0..5 {
+    for iteration in 0..5 {
+        if iteration > 0 {
+            // Import planning is a whole-header decision. Re-running I001,
+            // I002, F401 or SYN005 on later passes can peel a parent after a
+            // child was removed. Apply the header rewrite once, then only
+            // syntax and symbol fixes.
+            for diagnostic in &mut diagnostics {
+                if matches!(diagnostic.code, "I001" | "I002" | "F401" | "SYN005") {
+                    diagnostic.fix = None;
+                }
+            }
+        }
         let (next, count) = apply_once(&current, &diagnostics, max_applicability);
         if count == 0 || next == current {
             return FixResult {

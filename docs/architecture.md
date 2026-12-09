@@ -134,8 +134,8 @@ The index then builds:
   the opt-in Levenshtein rule without scanning every Mathlib name.
 
 `provider_of` refuses to guess when an unqualified short name is ambiguous.
-The TY001 rules only fire when the old name is absent and the replacement is
-present.
+TY001 uses the extracted `@[deprecated]` map first, then the curated rename
+table as a fallback when the old name is absent and the replacement is present.
 
 ## Cache
 
@@ -145,14 +145,16 @@ The cache is a `bincode` serialization of `WorkspaceIndex` at:
 .autoresearch/lean_ruff_index.bin
 ```
 
-It carries `cache_version` (currently `2`). A cache is reused only when all of
-these match:
+It is a **package-only** index and carries `cache_version` (currently `4`).
+A cache is reused only when both of these match:
 
 - the cache version,
 - a SHA-256 over `lake-manifest.json`, `lean-toolchain`, `lakefile.toml` and
-  `lakefile.lean` (each file is skipped if absent),
-- a local fingerprint over every `.lean` file under `lean/`: relative path,
-  modification time in nanoseconds and file length.
+  `lakefile.lean` (each file is skipped if absent).
+
+The local `lean/` tree is re-scanned and merged into the package index at
+runtime. It is never serialized into the cache, so editing or creating a local
+proof does not rebuild the package index.
 
 If reading or deserializing fails, or any check differs, the index is rebuilt
 and the cache is overwritten. `--no-cache` calls `WorkspaceIndex::build`, which

@@ -88,6 +88,10 @@ next: run 'lean-math-cli lint <file> --fix' or fix the reported syntax
 Only error diagnostics block. Warnings such as I001, I002, F401, UP001,
 PERF002 and PERF003 do not stop elaboration.
 
+With `--lint-unsafe`, `check` snapshots the files before the preflight. If Lean
+still fails after an unsafe rewrite, it restores the original bytes and prints
+a warning before exiting 1. Safe-only preflights are not rolled back.
+
 ### Why `--no-lint` matters for `--verify`
 
 `lean-ruff --verify` calls:

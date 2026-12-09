@@ -37,12 +37,11 @@ chosen from the index.
 Both umbrellas are removed when both are present. Explicit imports that already
 exist are preserved unless another import rule removes them.
 
-Before adding a module, the rule checks that the module exists in the
-workspace index **and** that its `.olean` is built. If any selected module is
-absent or unbuilt, the umbrella is kept and a warning names the missing
-modules. This prevents replacing a slow import with an import Lean cannot load
-(for example `Mathlib.Tactic.Omega` in a Mathlib snapshot that does not ship
-it).
+Before adding a module, the rule checks the workspace index. A module that
+exists but has no built `.olean` keeps the umbrella and produces a warning. A
+module absent from an indexed Mathlib (`omega`, `norm_cast`) is skipped as a
+core tactic; it is not added and does not block the other modules. If no mapped
+module is available at all, the umbrella is kept.
 
 Known limits:
 
@@ -50,8 +49,8 @@ Known limits:
   see may be lost.
 - If no recognised tactic keyword appears, an umbrella can be replaced by zero
   imports. That is valid only if the file truly needs nothing from Mathlib.
-- A selected tactic module must be present in the index and have a built
-  `.olean`; otherwise the umbrella is kept.
+- A selected tactic module that exists in the index but has no built `.olean`
+  keeps the umbrella. A module absent from an indexed Mathlib is skipped.
 - Import qualifiers (`public`, `meta`, `all`) are not preserved by the rewrite.
 - If any import appears after a declaration, SYN005 takes precedence and import
   optimisation is skipped for that file.
@@ -131,16 +130,24 @@ shorthand, not separate diagnostic codes.
 
 ### TY001-A - curated rename
 
-The rule knows three Mathlib renames:
+The scanner extracts `@[deprecated target]` attributes and deprecated
+`alias old := new` declarations from Mathlib. TY001 reads that map first: when
+a token is a deprecated old name, it rewrites it to the target even if the old
+name still exists in the source. This is how
+`Nat.factorization_prod_pow_eq_self` becomes
+`Nat.prod_factorization_pow_eq_self` on C133.
+
+The curated fallback table is:
 
 | Old name | Replacement |
 |---|---|
 | `Nat.squarefree_iff_prime_square_dvd` | `Nat.squarefree_iff_prime_squarefree` |
 | `ZMod.natCast_zmod_eq_zero_iff_dvd` | `ZMod.natCast_eq_zero_iff` |
 | `Nat.mul_lt_mul'` | `Nat.mul_lt_mul_of_pos_left` |
+| `Nat.factorization_prod_pow_eq_self` | `Nat.prod_factorization_pow_eq_self` |
 
-It fires only when the old name is absent from the index and the replacement is
-present. Severity is error; the fix is Safe.
+The fallback fires only when the old name is absent from the index and the
+replacement is present. Severity is error; the fix is Safe.
 
 ### TY001-B - missing zero suffix
 

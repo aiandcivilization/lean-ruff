@@ -145,7 +145,7 @@ Measured on a real 67-file Lean lab with Mathlib v4.33.1:
 |---|---|
 | First index build, cold disk | about 24 s |
 | Full run with a cached index | 0.5 to 0.9 s |
-| Index cache on disk | about 73 MB |
+| Index cache on disk | about 74 MB |
 
 Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
 [`docs/benchmark.md`](docs/benchmark.md).
@@ -157,8 +157,9 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
   are mostly absent from the index.
 - I001 and F401 leaf pruning are heuristic and marked Unsafe. Run `--verify`
   before trusting them in CI.
-- I001 refuses to split when a selected tactic module is absent from the
-  workspace or has no built `.olean`; it keeps the umbrella and warns.
+- I001 keeps the umbrella when a selected module exists but has no built
+  `.olean`, or when no mapped module is available. Modules absent from an
+  indexed Mathlib (`omega`, `norm_cast`) are skipped as core tactics.
 - `--verify` is only as strict as `lean-math-cli check --strict`. It does not
   prove semantic equivalence.
 - Import rewrites emit plain `import` lines. `public`, `meta` and `all`
