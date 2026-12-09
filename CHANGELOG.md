@@ -7,6 +7,38 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
+### Fixed
+
+- Remove `Mathlib.Tactic.Omega` and `Mathlib.Tactic.NormCast` from the tactic
+  table: `omega` and `norm_cast` are Lean 4 core / `Lean.Meta` tactics and
+  those Mathlib modules do not exist in v4.33.1. T131 now splits its 8 imports
+  to `Pow.Real` + `Positivity` and compiles.
+- Map `filter_upwards` to its real module, `Mathlib.Order.Filter.Defs`.
+- I001 skips modules that are absent from an indexed Mathlib instead of keeping
+  the umbrella. It keeps the umbrella only for a module that exists but has no
+  built `.olean`, or when no mapped module is available.
+- The package cache is keyed only on the Lake manifest and toolchain. The local
+  `lean/` tree is re-scanned and merged at runtime, so creating or editing a
+  local proof no longer rebuilds the 74 MB package cache. Warm runs after a
+  local edit take about 0.6-0.9 s instead of 11-13 s.
+- Import rewrites (I001, I002, F401, SYN005) run only on the first fix pass,
+  preventing later passes from peeling a parent after a child was removed.
+- `lean-math-cli check --lint-unsafe` restores the original files when Lean
+  fails after an unsafe preflight rewrite.
+
+### Added
+
+- Extract `@[deprecated]` targets and deprecated `alias` declarations from
+  Mathlib metadata; TY001 repairs them with a safe fix. C133's
+  `Nat.factorization_prod_pow_eq_self` is now rewritten to
+  `Nat.prod_factorization_pow_eq_self` with no Lean warning.
+- Capture `alias` and `alias ⟨a, b⟩` names in the declaration index.
+- Validation on four real proofs: T132 (3 -> 2), C133 (3 -> 2 + deprecated
+  rename), T131 (8 -> 2), and OEIS H1 (13 -> 2); all compile with
+  `lake env lean` exit 0.
+
 ## [0.2.1] - 2026-12-09
 
 ### Fixed

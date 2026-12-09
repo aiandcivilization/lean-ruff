@@ -23,7 +23,7 @@ Linter, minimiseur d'imports et auto-correcteur de syntaxe pour Lean 4 / Mathlib
 | `src/diagnostics.rs` | `Diagnostic`, `Edit`, `Fix`, `Severity`, `Applicability` (`Safe < Unsafe < DisplayOnly`). |
 | `src/lexer.rs` | Masquage commentaires/chaînes à offsets constants, imports, identifiants qualifiés, délimiteurs, pile `namespace`/`section`/`end`. |
 | `src/metadata.rs` | Scan rapide imports + déclarations pour indexer 6 000 fichiers Mathlib sans tokeniser les preuves. |
-| `src/index.rs` | DAG des modules, fermeture transitive en `BitSet`, poids, symboles, cache bincode, invalidation par manifeste + empreinte `lean/`. |
+| `src/index.rs` | DAG des modules, fermeture transitive en `BitSet`, poids, symboles, cache bincode des packages et fusion des modules locaux `lean/` à la volée. |
 | `src/rules/syntax.rs` | SYN001 doublon `:= by`, SYN002 collage corrompu, SYN003 lambda Lean 3, SYN006 structure, UP001 `push_neg`. |
 | `src/rules/imports.rs` | I001 éclatement des umbrella, I002 réduction transitive, F401 tactiques mortes et cône exclusif, SYN005 imports mal placés. |
 | `src/rules/symbols.rs` | TY001 renommages curatés, suffixe `₀`, suggestions Levenshtein (pedantic). |
@@ -59,9 +59,9 @@ lean-math-cli check lean/Core/T132_AffinePortal.lean
 ## Points d'attention
 
 - `I001`, le pruning de feuilles `F401`, `TY001-C` et `PERF003` sont **Unsafe** : heuristiques, à valider avec `--verify`.
-- `I001` ne remplace un umbrella que si chaque module de tactique mappé existe dans l'index **et** possède un `.olean` construit ; sinon il garde l'umbrella et le signale.
+- `I001` ignore les modules absents d'un Mathlib indexé (`omega`, `norm_cast` sont des tactiques core) ; il ne garde l'umbrella que si un module existe sans `.olean` construit, ou si aucun module mappé n'est disponible.
 - `I002` est sûr : `import` est transitif en Lean 4 ; le DAG est construit depuis les sources `.lean`.
 - `SYN006`, `SYN005` et `SOUND001` restent des erreurs bloquantes ; `lean-math-cli check` refuse de compiler tant qu'elles sont présentes.
 - Pas de SYN004 : `[1, 2,]` est valide en Lean 4 v4.33.1 (vérifié avec le binaire réel).
-- Le cache pèse ~73 Mo et le premier build ~24 s sur le lab de référence ; les runs suivants font ~0,5–0,9 s pour 67 fichiers.
+- Le cache des packages pèse ~74 Mo ; le premier build prend 10–24 s. Une édition dans `lean/` ne l'invalide plus : les runs suivants font ~0,5–0,9 s pour 67 fichiers.
 - `--format json` est le contrat machine ; le texte et le diff restent pour l'humain.

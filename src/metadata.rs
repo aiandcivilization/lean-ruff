@@ -13,6 +13,8 @@ pub struct FileMetadata {
     pub imports: Vec<String>,
     /// Fully qualified names, plus their short name when different.
     pub declarations: Vec<String>,
+    /// Old name -> new name extracted from `@[deprecated new_name]`.
+    pub deprecated: Vec<(String, String)>,
     /// Conservative flags used to avoid pruning modules that only provide
     /// instances or notations.
     pub has_instance: bool,
@@ -23,7 +25,7 @@ static DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*",
         r"(?:(?:private|protected|noncomputable|partial|unsafe|scoped|opaque)[ \t]+)*",
-        r"(?:theorem|lemma|def|abbrev|structure|class|inductive)[ \t]+",
+        r"(?:theorem|lemma|def|abbrev|structure|class|inductive|alias)[ \t]+",
         r"([A-Za-z_][A-Za-z0-9_'.]*)",
     ))
     .expect("valid declaration regex")
@@ -44,6 +46,30 @@ static NOTATION_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:notation|infixl?|infixr?|prefix|postfix|macro|syntax|elab)\b",
     ))
     .expect("valid notation regex")
+});
+
+static ALIAS_PAIR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*alias[ \t]+⟨([^⟩]+)⟩[ \t]*:=")
+        .expect("valid alias pair regex")
+});
+
+static DEPRECATED_ALIAS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?s)@\[[^\]]*?deprecated[^\]]*\]\s*",
+        r"alias\s+([A-Za-z_][A-Za-z0-9_'.]*)\s*:=\s*([A-Za-z_][A-Za-z0-9_.']*)",
+    ))
+    .expect("valid deprecated alias regex")
+});
+
+static DEPRECATED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?s)@\[[^\]]*?deprecated\s+([A-Za-z_][A-Za-z0-9_.']*)\b",
+        r".*?\]\s*",
+        r"(?:(?:@\[[^\]]*\]\s*)*)",
+        r"(?:(?:private|protected|noncomputable|partial|unsafe|scoped|opaque)\s+)*",
+        r"(?:theorem|lemma|def|abbrev|alias)\s+([A-Za-z_][A-Za-z0-9_'.]*)",
+    ))
+    .expect("valid deprecated regex")
 });
 
 #[must_use]
@@ -78,6 +104,52 @@ pub fn scan(source: &str) -> FileMetadata {
     if NOTATION_RE.is_match(&masked) {
         metadata.has_notation = true;
     }
+    for capture in ALIAS_PAIR_RE.captures_iter(&masked) {
+        if let Some(names) = capture.get(1) {
+            for name in names.as_str().split(',') {
+                let name = name.trim();
+                if is_identifier(name) {
+                    metadata.declarations.push(name.to_string());
+                }
+            }
+        }
+    }
+    for capture in DEPRECATED_ALIAS_RE.captures_iter(&masked) {
+        let (Some(old_name), Some(new_target)) = (capture.get(1), capture.get(2)) else {
+            continue;
+        };
+        let start = capture.get(0).map_or(0, |matched| matched.start());
+        let namespace = namespace_at(&masked, start);
+        let prefix = namespace.join(".");
+        let qualify = |name: &str| {
+            if name.contains('.') || prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}.{name}")
+            }
+        };
+        metadata
+            .deprecated
+            .push((qualify(old_name.as_str()), qualify(new_target.as_str())));
+    }
+    for capture in DEPRECATED_RE.captures_iter(&masked) {
+        let (Some(new_target), Some(old_name)) = (capture.get(1), capture.get(2)) else {
+            continue;
+        };
+        let start = capture.get(0).map_or(0, |matched| matched.start());
+        let namespace = namespace_at(&masked, start);
+        let prefix = namespace.join(".");
+        let qualify = |name: &str| {
+            if name.contains('.') || prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}.{name}")
+            }
+        };
+        metadata
+            .deprecated
+            .push((qualify(old_name.as_str()), qualify(new_target.as_str())));
+    }
 
     // Add namespace-qualified names. A namespace frame is one unit
     // ("A.B" pushes one frame, "end A.B" pops one).
@@ -86,6 +158,8 @@ pub fn scan(source: &str) -> FileMetadata {
         .extend(qualified_declarations(&masked));
     metadata.declarations.sort_unstable();
     metadata.declarations.dedup();
+    metadata.deprecated.sort_unstable();
+    metadata.deprecated.dedup();
     metadata
 }
 
@@ -132,8 +206,64 @@ fn qualified_declarations(masked: &str) -> Vec<String> {
                 }
             }
         }
+        if let Some(capture) = ALIAS_PAIR_RE.captures(trimmed) {
+            if let Some(names_capture) = capture.get(1) {
+                let namespace: Vec<&str> = scopes
+                    .iter()
+                    .filter(|(kind, _)| *kind == Kind::Namespace)
+                    .map(|(_, name)| name.as_str())
+                    .collect();
+                for name in names_capture.as_str().split(',') {
+                    let name = name.trim();
+                    if !is_identifier(name) {
+                        continue;
+                    }
+                    if namespace.is_empty() {
+                        names.push(name.to_string());
+                    } else {
+                        names.push(format!("{}.{}", namespace.join("."), name));
+                    }
+                }
+            }
+        }
     }
     names
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|character| {
+            character.is_ascii_alphanumeric()
+                || character == '_'
+                || character == '\''
+                || character == '.'
+        })
+}
+
+fn namespace_at(masked: &str, offset: usize) -> Vec<String> {
+    let mut scopes: Vec<(bool, String)> = Vec::new();
+    let prefix = &masked[..offset.min(masked.len())];
+    for line in prefix.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("namespace ") {
+            let name = rest.trim();
+            if !name.is_empty() {
+                scopes.push((true, name.to_string()));
+            }
+        } else if let Some(name) = parse_section(trimmed) {
+            scopes.push((false, name));
+        } else if trimmed == "end" || trimmed.starts_with("end ") {
+            scopes.pop();
+        }
+    }
+    scopes
+        .into_iter()
+        .filter(|(is_namespace, _)| *is_namespace)
+        .map(|(_, name)| name)
+        .collect()
 }
 
 fn parse_section(trimmed: &str) -> Option<String> {
@@ -275,6 +405,33 @@ mod tests {
         let metadata = scan(source);
         assert_eq!(metadata.imports, ["Mathlib.Data.Real.Basic"]);
         assert!(metadata.declarations.contains(&"A.B.foo".to_string()));
+    }
+
+    #[test]
+    fn extracts_a_deprecated_alias() {
+        let source = "namespace Nat\n@[deprecated (since := \"2026-03-19\")]\nalias old_foo := new_foo\nend Nat\n";
+        let metadata = scan(source);
+        assert!(metadata
+            .deprecated
+            .contains(&("Nat.old_foo".to_string(), "Nat.new_foo".to_string())));
+    }
+
+    #[test]
+    fn extracts_a_deprecated_declaration_with_target() {
+        let source = "namespace Old\n@[deprecated New.foo (since := \"2026-01-01\")]\ntheorem old_foo : True := trivial\nend Old\n";
+        let metadata = scan(source);
+        assert!(metadata
+            .deprecated
+            .contains(&("Old.old_foo".to_string(), "New.foo".to_string())));
+    }
+
+    #[test]
+    fn captures_aliases_and_alias_pairs() {
+        let source = "namespace N\nalias foo := bar\nalias ⟨baz, qux⟩ := quux\nend N\n";
+        let metadata = scan(source);
+        assert!(metadata.declarations.contains(&"N.foo".to_string()));
+        assert!(metadata.declarations.contains(&"N.baz".to_string()));
+        assert!(metadata.declarations.contains(&"N.qux".to_string()));
     }
 
     #[test]

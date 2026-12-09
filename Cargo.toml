@@ -1,6 +1,6 @@
 [package]
 name = "lean-ruff"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.82"
 description = "Ruff/ty-inspired ultra-fast linter, import minimizer and syntax auto-fixer for Lean 4"
