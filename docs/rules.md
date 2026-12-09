@@ -2,8 +2,8 @@
 
 Every diagnostic carries a code, a severity, a byte range and an optional fix.
 
-- **Severity** is `error` or `warning`. Only errors make `lean-ruff` exit with
-  status `1`.
+- **Severity** is `error` or `warning`. Only error-severity diagnostics make a
+  lint run fail; a write failure also exits `1`.
 - **Fix applicability** is `safe` or `unsafe`. Safe fixes run with `--fix`.
   Unsafe fixes also need `--unsafe-fixes`. A fix marked `none` is diagnostic
   only.

@@ -110,11 +110,10 @@ project's `lean/` and `.lake/packages/` trees in place. `--verify` needs
 | `--quiet` | Suppress the summary line on stderr. |
 | `--pedantic` | Enable noisy TY001-C unknown-symbol suggestions. |
 
-`--diff` cannot be combined with `--format json`. Exit codes: `0` clean,
-`1` diagnostics with severity error remain (or a write failed), `2` usage error.
+`--diff` cannot be combined with `--format json`. Exit codes: `0` no errors,
+`1` error diagnostics remain (or a write failed), `2` usage error.
 
-The JSON report is documented in
-[`docs/integration.md`](docs/integration.md#json-contract).
+The JSON report is documented in [`docs/integration.md`](docs/integration.md#json-contract).
 
 ## Rules
 
