@@ -7,6 +7,20 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-09
+
+### Changed
+
+- Compact symbol table: one unique `symbols: Vec<String>`, `SymbolId` (`u32`)
+  everywhere, `module_symbols: Vec<Vec<SymbolId>>`, a `Vec<ModuleId>` provider
+  table, and a bitset for ambiguous short names.
+- Package symbols are sorted and binary-searched; local symbols use a small
+  map. The 200k-entry `HashMap<String, SymbolId>` is gone.
+- The bincode cache is zstd-compressed (level 10). On the reference lab it
+  drops from 74 MB to 5.2 MB (38 MB logical); warm runs drop from 0.6-1.1 s to
+  0.19-0.25 s. Cache format version 6.
+- Adds the `zstd` dependency.
+
 ## [0.2.2] - 2026-12-09
 
 ### Fixed

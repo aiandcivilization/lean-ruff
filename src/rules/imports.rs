@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::diagnostics::{Applicability, Diagnostic, Edit, Fix, Severity};
-use crate::index::{BitSet, ModuleId, WorkspaceIndex};
+use crate::index::{BitSet, ModuleId, SymbolId, WorkspaceIndex};
 use crate::lexer::{ImportStmt, LexedFile};
 use crate::text_size::TextRange;
 
@@ -83,16 +83,16 @@ pub fn check(lexed: &LexedFile, index: &WorkspaceIndex, diagnostics: &mut Vec<Di
         .map(|import| import.module.clone())
         .collect();
     let mut plan = ImportPlan::new(&old_modules);
-    let body_idents: HashSet<&str> = lexed
+    let body_symbols: HashSet<SymbolId> = lexed
         .idents
         .iter()
-        .map(|token| token.text.as_str())
+        .filter_map(|token| index.symbol_id(&token.text))
         .collect();
 
     expand_umbrella(lexed, index, &mut plan, diagnostics);
     remove_unused_tactic_imports(lexed, &mut plan);
     reduce_transitively(index, &mut plan);
-    prune_exclusive_leaves(index, &body_idents, &mut plan);
+    prune_exclusive_leaves(index, &body_symbols, &mut plan);
 
     let mut new_modules = plan.candidates.clone();
     new_modules.sort();
@@ -391,7 +391,7 @@ fn reduce_transitively(index: &WorkspaceIndex, plan: &mut ImportPlan) {
 
 fn prune_exclusive_leaves(
     index: &WorkspaceIndex,
-    body_idents: &HashSet<&str>,
+    body_symbols: &HashSet<SymbolId>,
     plan: &mut ImportPlan,
 ) {
     if plan.candidates.is_empty() || index.id_to_module.is_empty() {
@@ -458,11 +458,7 @@ fn prune_exclusive_leaves(
             index
                 .module_symbols
                 .get(cone_module)
-                .is_some_and(|symbols| {
-                    symbols
-                        .iter()
-                        .any(|symbol| body_idents.contains(symbol.as_str()))
-                })
+                .is_some_and(|symbols| symbols.iter().any(|symbol| body_symbols.contains(symbol)))
         });
 
         if !used {

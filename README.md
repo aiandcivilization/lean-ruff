@@ -70,7 +70,7 @@ flowchart LR
     CLI["lean-ruff CLI<br/>paths and flags"] --> FILES["File discovery<br/>ignore walker"]
     FILES --> LEX["Lexer<br/>mask comments and strings"]
     INDEX["Workspace index<br/>.lake/packages + lean/"] --> RULES
-    CACHE[("bincode cache<br/>.autoresearch/")] <--> INDEX
+    CACHE[("zstd bincode cache<br/>.autoresearch/")] <--> INDEX
     LEX --> RULES["Rules<br/>syntax, imports, symbols, soundness"]
     RULES --> FIX["Fixer<br/>safe/unsafe, 5 passes"]
     FIX --> OUT["Output<br/>text, JSON, diff"]
@@ -143,9 +143,9 @@ Measured on a real 67-file Lean lab with Mathlib v4.33.1:
 
 | Measurement | Result |
 |---|---|
-| First index build, cold disk | about 24 s |
-| Full run with a cached index | 0.5 to 0.9 s |
-| Index cache on disk | about 74 MB |
+| First index build, cold disk | about 15-24 s |
+| Full run with a cached index | 0.2 to 0.4 s |
+| Index cache on disk | about 5 MB (zstd; 38 MB logical) |
 
 Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
 [`docs/benchmark.md`](docs/benchmark.md).
@@ -178,7 +178,7 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
 | `src/diagnostics.rs` | Diagnostics, edits, fixes, severity and applicability |
 | `src/lexer.rs` | Masking, imports, identifiers and structural checks |
 | `src/metadata.rs` | Fast import and declaration scan for index building |
-| `src/index.rs` | Module DAG, bitset closure, symbol index and cache |
+| `src/index.rs` | Module DAG, bitset closure, symbol-ID table and zstd cache |
 | `src/rules/` | Syntax, imports, symbols, performance and soundness rules |
 | `src/fixer.rs` | Atomic edit application and the five-pass fixpoint |
 | `docs/` | Architecture, rules, verification, integration and benchmark notes |

@@ -16,9 +16,9 @@ one development machine. Treat them as an order of magnitude, not a guarantee.
 
 | Scenario | Measurement |
 |---|---|
-| First index build, cold disk | about 24 s |
-| Full run with a cached index | 0.5 to 0.9 s |
-| Cache file size | about 74 MB |
+| First index build, cold disk | about 15-24 s (including zstd encode) |
+| Full run with a cached index | 0.2 to 0.4 s |
+| Cache file size | about 5.2 MB compressed (38 MB logical) |
 
 The cached range is full-process wall time for all 67 files, not per-file
 latency. The first run is slower because it reads the Mathlib source tree,
@@ -31,8 +31,8 @@ The cold figure is the first `lean-ruff lean/` run after deleting
 disk and writing a new cache.
 
 The cached figures are repeated `lean-ruff lean/` runs against the same
-workspace, with no source changes. Each run loads the bincode cache and lints
-all 67 files.
+workspace, with no source changes. Each run decompresses the zstd cache,
+rebuilds the compact symbol lookup and lints all 67 files.
 
 Reproduction commands:
 
@@ -61,9 +61,9 @@ The cold path does all of this:
 4. Build the symbol map and namespace groups.
 5. Serialize the index with bincode.
 
-The cached path skips the package scan. It deserializes the package index,
-scans and merges the local `lean/` tree (about 67 files), masks and lexes the
-files being linted, runs the rules, and prints diagnostics.
+The cached path skips the package scan. It decompresses and deserializes the
+package index, scans and merges the local `lean/` tree (about 67 files), masks
+and lexes the files being linted, runs the rules, and prints diagnostics.
 
 ## Cache hit conditions
 
@@ -85,8 +85,8 @@ lakefile also changes. Delete the cache after editing a package in place;
   first build slower; a warm page cache makes it faster.
 - A different Mathlib version, package set or file count changes both the cache
   size and the timings.
-- The 73 MB cache is specific to this lab. It grows with the number of modules
-  and declarations.
+- The 5.2 MB compressed cache (38 MB logical) is specific to this lab. It
+  grows with the number of modules and declarations.
 - These numbers are not a comparison with other linters. No competing tool was
   run under the same conditions.
 - They do not describe `--verify`. Verification spawns Lean, so it is much
