@@ -157,6 +157,8 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
   are mostly absent from the index.
 - I001 and F401 leaf pruning are heuristic and marked Unsafe. Run `--verify`
   before trusting them in CI.
+- I001 refuses to split when a selected tactic module is absent from the
+  workspace or has no built `.olean`; it keeps the umbrella and warns.
 - `--verify` is only as strict as `lean-math-cli check --strict`. It does not
   prove semantic equivalence.
 - Import rewrites emit plain `import` lines. `public`, `meta` and `all`
@@ -191,6 +193,7 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
 | [`docs/verification.md`](docs/verification.md) | `--verify`, rollback, RAM and exit codes |
 | [`docs/integration.md`](docs/integration.md) | `lean-math-cli lint` and `check` integration |
 | [`docs/benchmark.md`](docs/benchmark.md) | Measured performance and method |
+| [`docs/validation.md`](docs/validation.md) | Real `lake env lean` compiles after import rewrites |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, lint and rule checklist |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 | [`SECURITY.md`](SECURITY.md) | Supported versions and reporting |

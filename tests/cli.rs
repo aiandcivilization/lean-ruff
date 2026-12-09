@@ -21,6 +21,10 @@ fn workspace(test_source: &str) -> TempDir {
         (".lake/packages/mathlib/Mathlib/Tactic.lean", ""),
         (".lake/packages/mathlib/Mathlib/Tactic/Linarith.lean", ""),
         (
+            ".lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Tactic/Linarith.olean",
+            "",
+        ),
+        (
             ".lake/packages/mathlib/Mathlib/Data/Int/Basic.lean",
             "theorem int_foo : True := trivial\n",
         ),

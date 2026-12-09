@@ -7,6 +7,23 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-09
+
+### Fixed
+
+- I001 no longer splits `Mathlib` or `Mathlib.Tactic` into a module that is
+  absent from the workspace or has no built `.olean`. It keeps the umbrella
+  and emits a warning naming the missing modules. Found by recompiling T131,
+  where `Mathlib.Tactic.Omega` does not exist in the v4.33.1 snapshot.
+- Import planning skips `Mathlib` and `Mathlib.Tactic` in exclusive-cone leaf
+  pruning, so F401 cannot remove an umbrella that I001 deliberately kept.
+
+### Added
+
+- Unit and CLI tests for the `.olean` availability gate.
+- `docs/validation.md` with real `lake env lean` results for T132, C133 and
+  T131.
+
 ## [0.2.0] - 2026-12-09
 
 Initial public release.
