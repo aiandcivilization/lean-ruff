@@ -37,12 +37,21 @@ chosen from the index.
 Both umbrellas are removed when both are present. Explicit imports that already
 exist are preserved unless another import rule removes them.
 
+Before adding a module, the rule checks that the module exists in the
+workspace index **and** that its `.olean` is built. If any selected module is
+absent or unbuilt, the umbrella is kept and a warning names the missing
+modules. This prevents replacing a slow import with an import Lean cannot load
+(for example `Mathlib.Tactic.Omega` in a Mathlib snapshot that does not ship
+it).
+
 Known limits:
 
 - Instances, notations and side-effect imports that the keyword table cannot
   see may be lost.
 - If no recognised tactic keyword appears, an umbrella can be replaced by zero
   imports. That is valid only if the file truly needs nothing from Mathlib.
+- A selected tactic module must be present in the index and have a built
+  `.olean`; otherwise the umbrella is kept.
 - Import qualifiers (`public`, `meta`, `all`) are not preserved by the rewrite.
 - If any import appears after a declaration, SYN005 takes precedence and import
   optimisation is skipped for that file.

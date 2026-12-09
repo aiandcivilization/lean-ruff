@@ -87,7 +87,7 @@ pub fn check(lexed: &LexedFile, index: &WorkspaceIndex, diagnostics: &mut Vec<Di
         .map(|token| token.text.as_str())
         .collect();
 
-    expand_umbrella(lexed, index, &mut plan);
+    expand_umbrella(lexed, index, &mut plan, diagnostics);
     remove_unused_tactic_imports(lexed, &mut plan);
     reduce_transitively(index, &mut plan);
     prune_exclusive_leaves(index, &body_idents, &mut plan);
@@ -164,18 +164,65 @@ impl ImportPlan {
     }
 }
 
-fn expand_umbrella(lexed: &LexedFile, index: &WorkspaceIndex, plan: &mut ImportPlan) {
-    let had_mathlib = plan.remove("Mathlib");
-    let had_tactic = plan.remove("Mathlib.Tactic");
+fn expand_umbrella(
+    lexed: &LexedFile,
+    index: &WorkspaceIndex,
+    plan: &mut ImportPlan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let had_mathlib = plan.contains("Mathlib");
+    let had_tactic = plan.contains("Mathlib.Tactic");
     if !had_mathlib && !had_tactic {
         return;
     }
 
-    let mut added_tactics = Vec::new();
+    let mut matched = Vec::new();
+    let mut unavailable = Vec::new();
     for rule in TACTICS.iter() {
-        if rule.pattern.is_match(&lexed.body) && !plan.contains(rule.module) {
-            plan.add(rule.module);
-            added_tactics.push(rule.module);
+        if !rule.pattern.is_match(&lexed.body) {
+            continue;
+        }
+        match index.module_to_id.get(rule.module) {
+            Some(&id)
+                if index
+                    .module_has_olean
+                    .get(id as usize)
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                matched.push(rule.module);
+            }
+            _ => unavailable.push(rule.module),
+        }
+    }
+
+    // A mapped module may exist as source but not be built in this workspace.
+    // Adding it would trade a slow import for a hard Lean error. Keep the
+    // umbrella and tell the user which modules need a lake build.
+    if !unavailable.is_empty() {
+        let range = lexed
+            .header_import_span
+            .unwrap_or_else(|| lexed.imports[0].line_range);
+        diagnostics.push(Diagnostic::new(
+            "I001",
+            Severity::Warning,
+            range,
+            format!(
+                "Umbrella kept: {} is missing from the workspace sources or has no built .olean; run lake build before splitting",
+                unavailable.join(", ")
+            ),
+        ));
+        return;
+    }
+
+    plan.remove("Mathlib");
+    plan.remove("Mathlib.Tactic");
+
+    let mut added_tactics = Vec::new();
+    for module in matched {
+        if !plan.contains(module) {
+            plan.add(module);
+            added_tactics.push(module);
         }
     }
 
@@ -316,7 +363,10 @@ fn prune_exclusive_leaves(
     }
     let irredundant = plan.candidates.clone();
     for module in &irredundant {
-        if module.starts_with("Mathlib.Tactic.") {
+        if module == "Mathlib"
+            || module == "Mathlib.Tactic"
+            || module.starts_with("Mathlib.Tactic.")
+        {
             continue;
         }
         let Some(&module_id) = index.module_to_id.get(module) else {
@@ -476,7 +526,13 @@ mod tests {
 
     #[test]
     fn splits_the_tactic_umbrella() {
-        let dir = workspace(&[]);
+        let dir = workspace(&[
+            (".lake/packages/mathlib/Mathlib/Tactic/Linarith.lean", ""),
+            (
+                ".lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Tactic/Linarith.olean",
+                "",
+            ),
+        ]);
         let index = WorkspaceIndex::build(dir.path());
         let source = "import Mathlib.Tactic\ntheorem t (a b : ℤ) : a = b := by\n  linarith\n";
         let diagnostics = check_source(source, &index);
@@ -517,6 +573,55 @@ mod tests {
             diagnostic.fix.as_ref().unwrap().applicability,
             Applicability::Safe
         );
+    }
+
+    #[test]
+    fn keeps_the_umbrella_when_the_module_is_absent() {
+        let dir = workspace(&[]);
+        let index = WorkspaceIndex::build(dir.path());
+        let source = "import Mathlib.Tactic\ntheorem t (a b : ℤ) : a = b := by\n  linarith\n";
+        let diagnostics = check_source(source, &index);
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.code == "I001" && d.message.contains("Umbrella kept")));
+    }
+
+    #[test]
+    fn keeps_the_umbrella_when_a_mapped_module_has_no_olean() {
+        let dir = workspace(&[
+            (".lake/packages/mathlib/Mathlib/Tactic.lean", ""),
+            (".lake/packages/mathlib/Mathlib/Tactic/Omega.lean", ""),
+        ]);
+        let index = WorkspaceIndex::build(dir.path());
+        let source = "import Mathlib.Tactic\ntheorem t (a b : ℤ) : a = b := by\n  omega\n";
+        let diagnostics = check_source(source, &index);
+        let kept = diagnostics
+            .iter()
+            .find(|d| d.code == "I001" && d.message.contains("Umbrella kept"))
+            .expect("the umbrella must be kept");
+        assert!(kept.fix.is_none());
+    }
+
+    #[test]
+    fn splits_when_the_mapped_module_has_an_olean() {
+        let dir = workspace(&[
+            (".lake/packages/mathlib/Mathlib/Tactic.lean", ""),
+            (".lake/packages/mathlib/Mathlib/Tactic/Omega.lean", ""),
+            (
+                ".lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Tactic/Omega.olean",
+                "",
+            ),
+        ]);
+        let index = WorkspaceIndex::build(dir.path());
+        let source = "import Mathlib.Tactic\ntheorem t (a b : ℤ) : a = b := by\n  omega\n";
+        let diagnostics = check_source(source, &index);
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d.code == "I001" && d.fix.is_some())
+            .expect("the umbrella must be split");
+        assert!(diagnostic.fix.as_ref().unwrap().edits[0]
+            .content
+            .contains("Mathlib.Tactic.Omega"));
     }
 
     #[test]

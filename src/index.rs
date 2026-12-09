@@ -18,7 +18,7 @@ use crate::metadata;
 
 pub type ModuleId = u32;
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 /// A compact set of module ids, one bit per module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +117,9 @@ pub struct WorkspaceIndex {
     pub module_symbols: Vec<Vec<String>>,
     pub module_has_instance: Vec<bool>,
     pub module_has_notation: Vec<bool>,
+    /// True when the module's built `.olean` exists in the workspace. An
+    /// umbrella split must not add a module Lean cannot load.
+    pub module_has_olean: Vec<bool>,
     pub symbol_to_lightest_module: HashMap<String, ModuleId>,
     pub ambiguous_symbols: HashSet<String>,
     pub all_known_symbols: HashSet<String>,
@@ -139,6 +142,7 @@ impl WorkspaceIndex {
             module_symbols: Vec::new(),
             module_has_instance: Vec::new(),
             module_has_notation: Vec::new(),
+            module_has_olean: Vec::new(),
             symbol_to_lightest_module: HashMap::new(),
             ambiguous_symbols: HashSet::new(),
             all_known_symbols: HashSet::new(),
@@ -192,7 +196,7 @@ impl WorkspaceIndex {
         let modules = collect_modules(repo_root);
         let parsed: Vec<(String, metadata::FileMetadata)> = modules
             .par_iter()
-            .map(|(module, path)| {
+            .map(|(module, path, _)| {
                 let source = fs::read_to_string(path).unwrap_or_default();
                 (module.clone(), metadata::scan(&source))
             })
@@ -276,6 +280,7 @@ impl WorkspaceIndex {
             module_symbols,
             module_has_instance: parsed.iter().map(|(_, file)| file.has_instance).collect(),
             module_has_notation: parsed.iter().map(|(_, file)| file.has_notation).collect(),
+            module_has_olean: modules.iter().map(|(_, _, has_olean)| *has_olean).collect(),
             symbol_to_lightest_module,
             ambiguous_symbols,
             all_known_symbols,
@@ -338,11 +343,19 @@ fn cache_path(repo_root: &Path) -> PathBuf {
     repo_root.join(".autoresearch").join("lean_ruff_index.bin")
 }
 
-fn collect_modules(repo_root: &Path) -> Vec<(String, PathBuf)> {
-    let mut roots: Vec<(PathBuf, PathBuf)> = Vec::new();
+fn collect_modules(repo_root: &Path) -> Vec<(String, PathBuf, bool)> {
+    let mut roots: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     let local = repo_root.join("lean");
     if local.is_dir() {
-        roots.push((local.clone(), local));
+        roots.push((
+            local.clone(),
+            local,
+            repo_root
+                .join(".lake")
+                .join("build")
+                .join("lib")
+                .join("lean"),
+        ));
     }
     let packages = repo_root.join(".lake").join("packages");
     if let Ok(entries) = fs::read_dir(&packages) {
@@ -353,12 +366,16 @@ fn collect_modules(repo_root: &Path) -> Vec<(String, PathBuf)> {
             .collect();
         package_roots.sort();
         for root in package_roots {
-            roots.push((root.clone(), root));
+            roots.push((
+                root.clone(),
+                root.clone(),
+                root.join(".lake").join("build").join("lib").join("lean"),
+            ));
         }
     }
 
-    let mut modules: HashMap<String, PathBuf> = HashMap::new();
-    for (search_root, module_root) in roots {
+    let mut modules: HashMap<String, (PathBuf, bool)> = HashMap::new();
+    for (search_root, module_root, build_root) in roots {
         let walker = WalkBuilder::new(&search_root)
             .hidden(false)
             .follow_links(true)
@@ -379,11 +396,17 @@ fn collect_modules(repo_root: &Path) -> Vec<(String, PathBuf)> {
                 .map(|component| component.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join(".");
-            modules.entry(module).or_insert_with(|| path.to_path_buf());
+            let olean = build_root.join(relative).with_extension("olean");
+            modules
+                .entry(module)
+                .or_insert_with(|| (path.to_path_buf(), olean.is_file()));
         }
     }
 
-    let mut modules: Vec<(String, PathBuf)> = modules.into_iter().collect();
+    let mut modules: Vec<(String, PathBuf, bool)> = modules
+        .into_iter()
+        .map(|(module, (path, has_olean))| (module, path, has_olean))
+        .collect();
     modules.sort_by(|left, right| left.0.cmp(&right.0));
     modules
 }

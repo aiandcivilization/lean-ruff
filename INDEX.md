@@ -59,6 +59,7 @@ lean-math-cli check lean/Core/T132_AffinePortal.lean
 ## Points d'attention
 
 - `I001`, le pruning de feuilles `F401`, `TY001-C` et `PERF003` sont **Unsafe** : heuristiques, à valider avec `--verify`.
+- `I001` ne remplace un umbrella que si chaque module de tactique mappé existe dans l'index **et** possède un `.olean` construit ; sinon il garde l'umbrella et le signale.
 - `I002` est sûr : `import` est transitif en Lean 4 ; le DAG est construit depuis les sources `.lean`.
 - `SYN006`, `SYN005` et `SOUND001` restent des erreurs bloquantes ; `lean-math-cli check` refuse de compiler tant qu'elles sont présentes.
 - Pas de SYN004 : `[1, 2,]` est valide en Lean 4 v4.33.1 (vérifié avec le binaire réel).
