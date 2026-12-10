@@ -1,8 +1,23 @@
 <h1 align="center">lean-ruff</h1>
 
 <p align="center">
-  A Ruff/ty-inspired linter, import minimizer and syntax auto-fixer for Lean 4 and Mathlib.<br/>
-  It analyses source text and the local import graph. It does not run Lean unless you pass <code>--verify</code>.
+  <em>Ruff for Lean 4.</em><br/>
+  A Ruff/ty-inspired linter, import minimizer and syntax auto-fixer for Lean 4 and Mathlib.
+</p>
+
+<p align="center">
+  <a href="https://github.com/aiandcivilization/lean-ruff/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/aiandcivilization/lean-ruff/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/aiandcivilization/lean-ruff/releases"><img alt="Release" src="https://img.shields.io/github/v/release/aiandcivilization/lean-ruff?color=%23c9a45c"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-c9a45c"></a>
+  <img alt="Rust 1.82+" src="https://img.shields.io/badge/rust-1.82%2B-orange">
+  <img alt="Lean 4.33" src="https://img.shields.io/badge/lean-4.33-2ec4b6">
+</p>
+
+<p align="center">
+  <a href="docs/architecture.md"><b>Architecture</b></a> ·
+  <a href="docs/rules.md"><b>Rules</b></a> ·
+  <a href="docs/benchmark.md"><b>Benchmarks</b></a> ·
+  <a href="docs/integration.md"><b>Integration</b></a>
 </p>
 
 <p align="center">
@@ -11,39 +26,64 @@
   </a>
 </p>
 
-- Safe by default: only semantics-preserving fixes run without a flag.
-- Import-aware: builds a bitset DAG of `lean/` and `.lake/packages/*`.
-- Fast after the first run: the index is cached and reused.
-- Machine-readable: text, unified diff, or a stable JSON report.
+- ⚡️ **Fast after the first run** — the workspace index is cached, so a full scan of a 67-proof lab takes about 0.2 s.
+- 🧲 **Import-aware** — builds a bitset DAG of `lean/` and `.lake/packages/*`, then rewrites `Mathlib.Tactic` into the handful of tactic modules the file really uses.
+- 🛡️ **Safe by default** — only semantics-preserving fixes run without a flag.
+- 🧪 **Verifiable** — `--verify` re-elaborates every changed file and rolls back what Lean rejects.
+- 🤖 **Machine-readable** — text, unified diff, or a stable JSON report.
+- 🎯 **Lean 4 specific** — Lean 3 syntax, deprecated names, `sorry`, `native_decide`, unbalanced delimiters.
+- 📦 **Zero setup** — analysis is lexical and graph-based; no Lean toolchain is needed to lint.
 
-## Quickstart
+lean-ruff catches the mistakes that cost minutes of elaboration: umbrella imports,
+dead imports, Lean 3 leftovers, deprecated names, and proofs that will never
+compile.
+
+## Table of contents
+
+1. [Getting started](#getting-started)
+2. [Usage](#usage)
+3. [Rules](#rules)
+4. [Performance](#performance)
+5. [Architecture](#architecture)
+6. [Limitations](#limitations)
+7. [Documentation](#documentation)
+8. [Contributing](#contributing)
+9. [License](#license)
+
+## Getting started
+
+### Installation
+
+Requires Rust 1.82 or newer.
 
 ```bash
 cargo install --git https://github.com/aiandcivilization/lean-ruff --locked
+```
+
+From a checkout, use `cargo install --path .`. The binary is installed as
+`lean-ruff`, usually in `~/.cargo/bin`.
+
+Linting does not require a Lean toolchain. For import analysis, keep the
+project's `lean/` and `.lake/packages/` trees in place. `--verify` needs
+`lean-math-cli` (or `lean-cli`) on `PATH`, or its path in `LEAN_MATH_CLI`.
+
+### Quickstart
+
+```bash
 cd /path/to/lean-project
-lean-ruff lean/
+lean-ruff lean/                 # lint
+lean-ruff lean/ --fix           # apply safe fixes
+lean-ruff lean/ --fix --unsafe-fixes --verify   # aggressive, re-elaborated
 ```
 
 With no paths, `lean-ruff` scans `lean/` when that directory exists. The first
 run builds the workspace index. Later runs use the cache and finish in under
 a second on the reference lab.
 
-Apply safe fixes:
-
-```bash
-lean-ruff lean/ --fix
-```
-
-Apply heuristic fixes and re-elaborate every changed file:
-
-```bash
-lean-ruff lean/ --fix --unsafe-fixes --verify
-```
-
 `--verify` rolls a file back to safe-only fixes, then to its original source,
 if elaboration fails.
 
-## Example
+### Example
 
 From an empty directory:
 
@@ -70,40 +110,7 @@ cat lean/Demo.lean
 # def twice (x : Nat) := fun x => x + x
 ```
 
-## Architecture
-
-```mermaid
-flowchart LR
-    CLI["lean-ruff CLI<br/>paths and flags"] --> FILES["File discovery<br/>ignore walker"]
-    FILES --> LEX["Lexer<br/>mask comments and strings"]
-    INDEX["Workspace index<br/>.lake/packages + lean/"] --> RULES
-    CACHE[("zstd bincode cache<br/>.autoresearch/")] <--> INDEX
-    LEX --> RULES["Rules<br/>syntax, imports, symbols, soundness"]
-    RULES --> FIX["Fixer<br/>safe/unsafe, 5 passes"]
-    FIX --> OUT["Output<br/>text, JSON, diff"]
-    FIX -. "--verify" .-> VERIFY["lean-math-cli check<br/>one file at a time"]
-```
-
-Source files are masked once, then checked by all rules. File analysis runs in
-parallel. Writes and `--verify` run sequentially. See
-[`docs/architecture.md`](docs/architecture.md) for the data flow and cache rules.
-
-## Install
-
-Requires Rust 1.82 or newer. From GitHub:
-
-```bash
-cargo install --git https://github.com/aiandcivilization/lean-ruff --locked
-```
-
-From a checkout, use `cargo install --path .`. The binary is installed as
-`lean-ruff`, usually in `~/.cargo/bin`.
-
-Linting does not require a Lean toolchain. For import analysis, keep the
-project's `lean/` and `.lake/packages/` trees in place. `--verify` needs
-`lean-math-cli` (or `lean-cli`) on `PATH`, or its path in `LEAN_MATH_CLI`.
-
-## Commands
+## Usage
 
 | Command or flag | Behaviour |
 |---|---|
@@ -121,6 +128,17 @@ project's `lean/` and `.lake/packages/` trees in place. `--verify` needs
 `1` error diagnostics remain (or a write failed), `2` usage error.
 
 The JSON report is documented in [`docs/integration.md`](docs/integration.md#json-contract).
+Import-safety rules are documented in [`docs/verification.md`](docs/verification.md).
+
+### In CI and in your editor
+
+`lean-math-cli check`, `lean-math-cli verify` and `autoresearch lean audit` run
+`lean-ruff` as a preflight and fail before Lean spends minutes elaborating a
+file that cannot compile. See [`docs/integration.md`](docs/integration.md).
+
+```bash
+lean-ruff lean/ --format json --quiet > lean-ruff.json
+```
 
 ## Rules
 
@@ -152,10 +170,35 @@ Measured on a real 67-file Lean lab with Mathlib v4.33.1:
 |---|---|
 | First index build, cold disk | about 15-24 s |
 | Full run with a cached index | 0.2 to 0.4 s |
+| Static lint per proof, warm | about 3 ms |
 | Index cache on disk | about 5 MB (zstd; 38 MB logical) |
 
-Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
-[`docs/benchmark.md`](docs/benchmark.md).
+The compile-time win comes from import minimization: replacing
+`import Mathlib.Tactic` with `Mathlib.Tactic.Ring` and `Mathlib.Tactic.Linarith`
+removes thousands of `.olean` files from the import closure of every proof.
+
+The before/after compile benchmark lives in
+[`lean-ruff/docs/benchmark.md`](docs/benchmark.md) and in the lab repository at
+`benchmarks/lean_ruff/` (script, raw JSON, CSV and chart). Numbers depend on
+CPU, disk, Mathlib version and file count.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI["lean-ruff CLI<br/>paths and flags"] --> FILES["File discovery<br/>ignore walker"]
+    FILES --> LEX["Lexer<br/>mask comments and strings"]
+    INDEX["Workspace index<br/>.lake/packages + lean/"] --> RULES
+    CACHE[("zstd bincode cache<br/>.autoresearch/")] <--> INDEX
+    LEX --> RULES["Rules<br/>syntax, imports, symbols, soundness"]
+    RULES --> FIX["Fixer<br/>safe/unsafe, 5 passes"]
+    FIX --> OUT["Output<br/>text, JSON, diff"]
+    FIX -. "--verify" .-> VERIFY["lean-math-cli check<br/>one file at a time"]
+```
+
+Source files are masked once, then checked by all rules. File analysis runs in
+parallel. Writes and `--verify` run sequentially. See
+[`docs/architecture.md`](docs/architecture.md) for the data flow and cache rules.
 
 ## Limitations
 
@@ -175,7 +218,21 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
   of RAM.
 - This is a linter and fixer, not a formatter or a proof checker.
 
-## Repository map
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | Modules, data flow, bitset DAG, cache and fixer |
+| [`docs/rules.md`](docs/rules.md) | Every rule, severity, fix safety and known limits |
+| [`docs/verification.md`](docs/verification.md) | `--verify`, rollback, RAM and exit codes |
+| [`docs/integration.md`](docs/integration.md) | `lean-math-cli lint` and `check` integration |
+| [`docs/benchmark.md`](docs/benchmark.md) | Measured performance and method |
+| [`docs/validation.md`](docs/validation.md) | Real `lake env lean` compiles after import rewrites |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, lint and rule checklist |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history |
+| [`SECURITY.md`](SECURITY.md) | Supported versions and reporting |
+
+### Repository map
 
 | Path | Contents |
 |---|---|
@@ -192,19 +249,10 @@ Numbers depend on CPU, disk, Mathlib version and file count. Method and caveats:
 | `.github/workflows/` | Format, clippy, test and release-build CI |
 | `tests/cli.rs` | Seven end-to-end CLI tests on a temporary Lake workspace |
 
-## Documentation
+## Contributing
 
-| Document | Purpose |
-|---|---|
-| [`docs/architecture.md`](docs/architecture.md) | Modules, data flow, bitset DAG, cache and fixer |
-| [`docs/rules.md`](docs/rules.md) | Every rule, severity, fix safety and known limits |
-| [`docs/verification.md`](docs/verification.md) | `--verify`, rollback, RAM and exit codes |
-| [`docs/integration.md`](docs/integration.md) | `lean-math-cli lint` and `check` integration |
-| [`docs/benchmark.md`](docs/benchmark.md) | Measured performance and method |
-| [`docs/validation.md`](docs/validation.md) | Real `lake env lean` compiles after import rewrites |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Build, test, lint and rule checklist |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release history |
-| [`SECURITY.md`](SECURITY.md) | Supported versions and reporting |
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). In short: `cargo fmt`, `cargo clippy
+-- -D warnings`, `cargo test`, and a fixture for every new rule.
 
 ## License
 
