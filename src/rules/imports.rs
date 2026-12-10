@@ -8,8 +8,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use regex::Regex;
-
 use crate::diagnostics::{Applicability, Diagnostic, Edit, Fix, Severity};
 use crate::index::{BitSet, ModuleId, SymbolId, WorkspaceIndex};
 use crate::lexer::{ImportStmt, LexedFile};
@@ -17,50 +15,68 @@ use crate::text_size::TextRange;
 
 struct TacticRule {
     module: &'static str,
-    pattern: Regex,
+    names: &'static [&'static str],
 }
 
 static TACTICS: LazyLock<Vec<TacticRule>> = LazyLock::new(|| {
     [
-        ("Mathlib.Tactic.Linarith", r"\b(?:n?linarith!?)\b"),
-        ("Mathlib.Tactic.Ring", r"\b(?:ring_nf!?|ring1!?|ring!?)\b"),
-        ("Mathlib.Tactic.Positivity", r"\bpositivity!?\b"),
-        ("Mathlib.Tactic.NormNum", r"\bnorm_num1?!?\b"),
-        ("Mathlib.Tactic.Push", r"\b(?:push_neg|push[ \t]+Not)\b"),
-        ("Mathlib.Tactic.Zify", r"\bzify\b"),
-        ("Mathlib.Tactic.Qify", r"\bqify\b"),
-        ("Mathlib.Tactic.Rify", r"\brify\b"),
-        ("Mathlib.Tactic.GCongr", r"\bgcongr\b"),
-        ("Mathlib.Tactic.FieldSimp", r"\bfield_simp\b"),
-        ("Mathlib.Tactic.WLOG", r"\bwlog\b"),
-        ("Mathlib.Tactic.Abel", r"\b(?:abel_nf!?|abel!?)\b"),
-        ("Mathlib.Tactic.Polyrith", r"\bpolyrith\b"),
+        ("Mathlib.Tactic.Linarith", &["linarith", "nlinarith"][..]),
+        ("Mathlib.Tactic.Ring", &["ring", "ring1", "ring_nf"][..]),
+        ("Mathlib.Tactic.Positivity", &["positivity"][..]),
+        ("Mathlib.Tactic.NormNum", &["norm_num", "norm_num1"][..]),
+        ("Mathlib.Tactic.Push", &["push_neg"][..]),
+        ("Mathlib.Tactic.Zify", &["zify"][..]),
+        ("Mathlib.Tactic.Qify", &["qify"][..]),
+        ("Mathlib.Tactic.Rify", &["rify"][..]),
+        ("Mathlib.Tactic.GCongr", &["gcongr"][..]),
+        ("Mathlib.Tactic.FieldSimp", &["field_simp"][..]),
+        ("Mathlib.Tactic.WLOG", &["wlog"][..]),
+        ("Mathlib.Tactic.Abel", &["abel", "abel_nf"][..]),
+        ("Mathlib.Tactic.Polyrith", &["polyrith"][..]),
         (
             "Mathlib.Tactic.LinearCombination",
-            r"\blinear_combination2?\b",
+            &["linear_combination", "linear_combination2"][..],
         ),
-        ("Mathlib.Tactic.Contrapose", r"\bcontrapose!?\b"),
-        ("Mathlib.Tactic.FinCases", r"\bfin_cases\b"),
-        ("Mathlib.Tactic.IntervalCases", r"\binterval_cases\b"),
-        ("Mathlib.Tactic.Choose", r"\bchoose!?\b"),
-        ("Mathlib.Tactic.Peel", r"\bpeel\b"),
-        ("Mathlib.Tactic.Nontriviality", r"\bnontriviality\b"),
+        ("Mathlib.Tactic.Contrapose", &["contrapose"][..]),
+        ("Mathlib.Tactic.FinCases", &["fin_cases"][..]),
+        ("Mathlib.Tactic.IntervalCases", &["interval_cases"][..]),
+        ("Mathlib.Tactic.Choose", &["choose"][..]),
+        ("Mathlib.Tactic.Peel", &["peel"][..]),
+        ("Mathlib.Tactic.Nontriviality", &["nontriviality"][..]),
         // filter_upwards is a Mathlib syntax, not a Mathlib.Tactic module.
-        ("Mathlib.Order.Filter.Defs", r"\bfilter_upwards\b"),
-        ("Mathlib.Tactic.Measurability", r"\bmeasurability!?\b"),
-        ("Mathlib.Tactic.Continuity", r"\bcontinuity!?\b"),
-        ("Mathlib.Tactic.FunProp", r"\bfun_prop\b"),
+        ("Mathlib.Order.Filter.Defs", &["filter_upwards"][..]),
+        ("Mathlib.Tactic.Measurability", &["measurability"][..]),
+        ("Mathlib.Tactic.Continuity", &["continuity"][..]),
+        ("Mathlib.Tactic.FunProp", &["fun_prop"][..]),
         // omega, norm_cast, rfl, decide, simp and rw are Lean 4 core or
         // Lean.Meta tactics. There is no Mathlib.Tactic.Omega/NormCast module
         // in Mathlib v4.33.1; adding one would break the file.
     ]
     .into_iter()
-    .map(|(module, pattern)| TacticRule {
-        module,
-        pattern: Regex::new(pattern).expect("valid tactic regex"),
-    })
+    .map(|(module, names)| TacticRule { module, names })
     .collect()
 });
+
+/// Tactic modules used by one file, matched on identifier tokens.
+///
+/// The match is token-based on purpose: Nat.choose is a qualified constant,
+/// not the choose tactic, and a regex word boundary made the two
+/// indistinguishable. The ! and ? suffixes are separate characters in Lean,
+/// so ring_nf! yields the token ring_nf.
+fn used_tactics(lexed: &LexedFile) -> HashSet<&'static str> {
+    let mut used = HashSet::new();
+    for token in &lexed.idents {
+        if token.text.contains('.') {
+            continue;
+        }
+        for rule in TACTICS.iter() {
+            if rule.names.contains(&token.text.as_str()) {
+                used.insert(rule.module);
+            }
+        }
+    }
+    used
+}
 
 pub fn check(lexed: &LexedFile, index: &WorkspaceIndex, diagnostics: &mut Vec<Diagnostic>) {
     if lexed.imports.is_empty() {
@@ -83,16 +99,12 @@ pub fn check(lexed: &LexedFile, index: &WorkspaceIndex, diagnostics: &mut Vec<Di
         .map(|import| import.module.clone())
         .collect();
     let mut plan = ImportPlan::new(&old_modules);
-    let body_symbols: HashSet<SymbolId> = lexed
-        .idents
-        .iter()
-        .filter_map(|token| index.symbol_id(&token.text))
-        .collect();
+    let refs = body_refs(lexed, index);
 
-    expand_umbrella(lexed, index, &mut plan, diagnostics);
+    expand_umbrella(lexed, index, &mut plan, &refs, diagnostics);
     remove_unused_tactic_imports(lexed, &mut plan);
     reduce_transitively(index, &mut plan);
-    prune_exclusive_leaves(index, &body_symbols, &mut plan);
+    prune_exclusive_leaves(index, &refs, &mut plan);
 
     let mut new_modules = plan.candidates.clone();
     new_modules.sort();
@@ -166,10 +178,122 @@ impl ImportPlan {
     }
 }
 
+/// What one file references, split by how Lean resolves the reference.
+struct BodyRefs<'a> {
+    exact: HashSet<SymbolId>,
+    dot_fields: HashSet<&'a str>,
+    unqualified: HashSet<&'a str>,
+    opens: Vec<&'a str>,
+}
+
+fn body_refs<'a>(lexed: &'a LexedFile, index: &WorkspaceIndex) -> BodyRefs<'a> {
+    let mut exact = HashSet::new();
+    let mut dot_fields = HashSet::new();
+    let mut unqualified = HashSet::new();
+    for token in &lexed.idents {
+        let text = token.text.as_str();
+        if let Some(id) = index.symbol_id(text) {
+            exact.insert(id);
+        }
+        match text.rsplit_once('.') {
+            Some((receiver, field)) if !field.is_empty() => {
+                // A lowercase receiver is a projection (n.primeFactors); an
+                // uppercase one is a qualified constant (Nat.choose), already
+                // covered by the exact lookup above.
+                if receiver.starts_with(|c: char| c.is_lowercase() || c == '_') {
+                    dot_fields.insert(field);
+                }
+            }
+            _ => {
+                unqualified.insert(text);
+            }
+        }
+    }
+    collect_closer_dot_fields(lexed.body.as_str(), &mut dot_fields);
+    let opens = open_namespaces(lexed.body.as_str());
+    BodyRefs {
+        exact,
+        dot_fields,
+        unqualified,
+        opens,
+    }
+}
+
+/// Capture the fields of projections whose receiver ends with a closer,
+/// such as (p + 1).primeFactors or (xs.map f).length.
+fn collect_closer_dot_fields<'a>(body: &'a str, out: &mut HashSet<&'a str>) {
+    let bytes = body.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'.' {
+            continue;
+        }
+        let mut back = index;
+        while back > 0 && bytes[back - 1] == b' ' {
+            back -= 1;
+        }
+        if back == 0 || !matches!(bytes[back - 1], b')' | b']' | b'}' | b'>') {
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < bytes.len() && is_ident_byte(bytes[end]) {
+            end += 1;
+        }
+        if end > start {
+            if let Some(field) = body.get(start..end) {
+                out.insert(field);
+            }
+        }
+    }
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'\'' || byte >= 0x80
+}
+
+/// Namespaces opened by the file, for the open shorthand.
+fn open_namespaces(body: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let Some(rest) = line.trim().strip_prefix("open ") else {
+            continue;
+        };
+        let rest = rest.strip_prefix("scoped ").unwrap_or(rest);
+        for token in rest.split_whitespace() {
+            if matches!(token, "in" | "hiding" | "renaming") || token.starts_with('(') {
+                break;
+            }
+            if token.starts_with(|c: char| c.is_alphabetic()) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
+fn symbol_used(index: &WorkspaceIndex, refs: &BodyRefs<'_>, symbol: SymbolId) -> bool {
+    if refs.exact.contains(&symbol) {
+        return true;
+    }
+    let name = index.symbol_name(symbol);
+    let Some((namespace, last)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if refs.dot_fields.contains(last) {
+        return true;
+    }
+    refs.unqualified.contains(last)
+        && refs
+            .opens
+            .iter()
+            .any(|open| namespace == *open || namespace.ends_with(&format!(".{open}")))
+}
+
 fn expand_umbrella(
     lexed: &LexedFile,
     index: &WorkspaceIndex,
     plan: &mut ImportPlan,
+    refs: &BodyRefs<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let had_mathlib = plan.contains("Mathlib");
@@ -187,8 +311,9 @@ fn expand_umbrella(
     let mut matched = Vec::new();
     let mut unavailable = Vec::new();
     let mut skipped = Vec::new();
+    let used = used_tactics(lexed);
     for rule in TACTICS.iter() {
-        if !rule.pattern.is_match(&lexed.body) {
+        if !used.contains(rule.module) {
             continue;
         }
         match index.module_to_id.get(rule.module) {
@@ -241,6 +366,36 @@ fn expand_umbrella(
         return;
     }
 
+    if matched.is_empty() {
+        // No mapped tactic: the umbrella may still be imported for its
+        // lemmas, its instances or a notation. Keeping it is the safe move.
+        diagnostics.push(Diagnostic::new(
+            "I001",
+            Severity::Warning,
+            range,
+            "Umbrella kept: no mapped Mathlib tactic is used by this file",
+        ));
+        return;
+    }
+
+    // The umbrella also carried every symbol of its cone. Re-add the
+    // providers of the symbols this file references, including the ones it
+    // only reaches through a projection such as (p + 1).primeFactors.
+    let removed = if had_mathlib {
+        index.module_to_id.get("Mathlib").copied()
+    } else {
+        index.module_to_id.get("Mathlib.Tactic").copied()
+    };
+    // Plan the providers against the imports that stay, never against the
+    // umbrella that is about to disappear.
+    let survivors: Vec<String> = plan
+        .candidates
+        .iter()
+        .filter(|module| module.as_str() != "Mathlib" && module.as_str() != "Mathlib.Tactic")
+        .cloned()
+        .collect();
+    let added_symbols = expand_mathlib_symbols(index, plan, refs, removed, &survivors);
+
     plan.remove("Mathlib");
     plan.remove("Mathlib.Tactic");
 
@@ -251,12 +406,6 @@ fn expand_umbrella(
             added_tactics.push(module);
         }
     }
-
-    let added_symbols = if had_mathlib {
-        expand_mathlib_symbols(lexed, index, plan)
-    } else {
-        0
-    };
 
     // The umbrella modules also export instances, notations and shared
     // imports that a keyword map cannot see. Keep the fix unsafe.
@@ -280,25 +429,73 @@ fn expand_umbrella(
     ));
 }
 
+/// Resolve the providers a file needs after losing its umbrella.
+///
+/// Exact names are reliable. A projection such as (p + 1).primeFactors only
+/// gives a field name, so it is accepted when exactly one provider in the
+/// umbrella cone is not already covered by another import; an ambiguous field
+/// asks the caller to keep the umbrella instead of guessing.
 fn expand_mathlib_symbols(
-    lexed: &LexedFile,
     index: &WorkspaceIndex,
     plan: &mut ImportPlan,
+    refs: &BodyRefs<'_>,
+    removed: Option<ModuleId>,
+    candidates: &[String],
 ) -> usize {
     if index.id_to_module.is_empty() {
         return 0;
     }
     let mut required: Vec<ModuleId> = Vec::new();
-    for token in &lexed.idents {
-        if !token.text.contains('.') {
+
+    for &symbol in &refs.exact {
+        let name = index.symbol_name(symbol);
+        if !name.contains('.') {
             continue;
         }
-        let Some(provider) = index.provider_of(&token.text) else {
-            continue;
-        };
-        if !provider_is_covered(index, &plan.candidates, provider) && !required.contains(&provider)
-        {
-            required.push(provider);
+        if let Some(provider) = index.provider_of(name) {
+            push_required(index, candidates, &mut required, provider);
+        }
+    }
+
+    if let Some(umbrella) = removed {
+        let mut by_field: HashMap<&str, Vec<ModuleId>> = HashMap::new();
+        for field in &refs.dot_fields {
+            by_field.insert(field, Vec::new());
+        }
+        let mut modules: Vec<usize> = index.strict_ancestors[umbrella as usize]
+            .iter_ones()
+            .map(|module| module as usize)
+            .collect();
+        modules.push(umbrella as usize);
+        for module in modules {
+            let Some(symbols) = index.module_symbols.get(module) else {
+                continue;
+            };
+            for &symbol in symbols {
+                let name = index.symbol_name(symbol);
+                let Some((_, last)) = name.rsplit_once('.') else {
+                    continue;
+                };
+                let Some(list) = by_field.get_mut(last) else {
+                    continue;
+                };
+                if let Some(provider) = index.provider_of(name) {
+                    list.push(provider);
+                }
+            }
+        }
+        for (_field, mut providers) in by_field {
+            providers.retain(|&provider| !provider_is_covered(index, candidates, provider));
+            providers.sort_unstable();
+            providers.dedup();
+            // One provider: the projection almost certainly targets it.
+            // More than one: a generic dot-notation name such as .symm, .mp
+            // or .le, resolved through the receiver type or through Lean core.
+            // It identifies no single module, so it neither adds an import nor
+            // blocks the split; --verify is the safety net for those.
+            if providers.len() == 1 {
+                push_required(index, candidates, &mut required, providers[0]);
+            }
         }
     }
 
@@ -336,6 +533,26 @@ fn expand_mathlib_symbols(
     added
 }
 
+fn push_required(
+    index: &WorkspaceIndex,
+    candidates: &[String],
+    required: &mut Vec<ModuleId>,
+    provider: ModuleId,
+) {
+    if provider == u32::MAX
+        || required.contains(&provider)
+        || provider_is_covered(index, candidates, provider)
+        || !index
+            .module_has_olean
+            .get(provider as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        return;
+    }
+    required.push(provider);
+}
+
 fn provider_is_covered(index: &WorkspaceIndex, candidates: &[String], provider: ModuleId) -> bool {
     candidates.iter().any(|candidate| {
         index.module_to_id.get(candidate).is_some_and(|&id| {
@@ -345,14 +562,18 @@ fn provider_is_covered(index: &WorkspaceIndex, candidates: &[String], provider: 
 }
 
 fn remove_unused_tactic_imports(lexed: &LexedFile, plan: &mut ImportPlan) {
+    let used = used_tactics(lexed);
     for rule in TACTICS.iter() {
         // Only modules under Mathlib.Tactic.* are safe to remove as "unused
         // tactic imports". Mathlib.Order.Filter.Defs also exports lemmas.
         if !rule.module.starts_with("Mathlib.Tactic.") {
             continue;
         }
-        if plan.contains(rule.module) && !rule.pattern.is_match(&lexed.body) {
+        if plan.contains(rule.module) && !used.contains(rule.module) {
             plan.remove(rule.module);
+            // A tactic module also exports lemmas and instances, so removing
+            // it is not a semantics-preserving edit.
+            plan.unsafe_change = true;
             plan.reasons.push((
                 "F401",
                 format!(
@@ -389,11 +610,7 @@ fn reduce_transitively(index: &WorkspaceIndex, plan: &mut ImportPlan) {
     }
 }
 
-fn prune_exclusive_leaves(
-    index: &WorkspaceIndex,
-    body_symbols: &HashSet<SymbolId>,
-    plan: &mut ImportPlan,
-) {
+fn prune_exclusive_leaves(index: &WorkspaceIndex, refs: &BodyRefs<'_>, plan: &mut ImportPlan) {
     if plan.candidates.is_empty() || index.id_to_module.is_empty() {
         return;
     }
@@ -458,7 +675,11 @@ fn prune_exclusive_leaves(
             index
                 .module_symbols
                 .get(cone_module)
-                .is_some_and(|symbols| symbols.iter().any(|symbol| body_symbols.contains(symbol)))
+                .is_some_and(|symbols| {
+                    symbols
+                        .iter()
+                        .any(|&symbol| symbol_used(index, refs, symbol))
+                })
         });
 
         if !used {
@@ -667,5 +888,69 @@ mod tests {
             diagnostic.fix.as_ref().unwrap().applicability,
             Applicability::Unsafe
         );
+    }
+
+    #[test]
+    fn keeps_a_provider_reached_through_a_projection() {
+        let dir = workspace(&[
+            (
+                "lean/PrimeFin.lean",
+                "namespace Nat\ndef primeFactors (n : Nat) : Nat := n\ndef dvd_of_mem_primeFactors : True := True.intro\nend Nat\n",
+            ),
+            (
+                "lean/Factors.lean",
+                "namespace Nat\ndef primeFactorsList (n : Nat) : List Nat := []\nend Nat\n",
+            ),
+        ]);
+        let index = WorkspaceIndex::build(dir.path());
+        let source =
+            "import PrimeFin\nimport Factors\n\ndef use (p : Nat) : Nat := (p + 1).primeFactors\n";
+        let diagnostics = check_source(source, &index);
+        let fix = diagnostics
+            .iter()
+            .find(|d| d.code == "F401")
+            .and_then(|d| d.fix.as_ref())
+            .expect("the dead leaf is pruned");
+        let header = &fix.edits[0].content;
+        assert!(
+            header.contains("import PrimeFin"),
+            "the projection provider must stay: {header}"
+        );
+        assert!(
+            !header.contains("import Factors"),
+            "the unused leaf must go: {header}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_provider_reached_through_open() {
+        let dir = workspace(&[(
+            "lean/PrimeFin.lean",
+            "namespace Nat\ndef primeFactors (n : Nat) : Nat := n\nend Nat\n",
+        )]);
+        let index = WorkspaceIndex::build(dir.path());
+        let source = "import PrimeFin\nopen Nat\n\ndef use (p : Nat) : Nat := primeFactors p\n";
+        let diagnostics = check_source(source, &index);
+        assert!(
+            !diagnostics.iter().any(|d| d.code == "F401"),
+            "open Nat makes primeFactors a real use"
+        );
+    }
+
+    #[test]
+    fn nat_choose_is_a_constant_not_the_choose_tactic() {
+        let lexed = crate::lexer::lex_file("example : Nat := Nat.choose 3 1\n");
+        assert!(!used_tactics(&lexed).contains("Mathlib.Tactic.Choose"));
+        let lexed = crate::lexer::lex_file("example : True := by choose x hx using h\n");
+        assert!(used_tactics(&lexed).contains("Mathlib.Tactic.Choose"));
+    }
+
+    #[test]
+    fn projections_after_a_closer_are_fields() {
+        let mut fields = HashSet::new();
+        collect_closer_dot_fields("def x := (p + 1).primeFactors\n", &mut fields);
+        assert!(fields.contains("primeFactors"));
+        assert_eq!(open_namespaces("open Nat Finset\n"), vec!["Nat", "Finset"]);
+        assert!(open_namespaces("open scoped BigOperators\n").contains(&"BigOperators"));
     }
 }

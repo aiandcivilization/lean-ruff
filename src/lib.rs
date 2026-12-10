@@ -9,6 +9,7 @@ pub mod fixer;
 pub mod index;
 pub mod lexer;
 pub mod metadata;
+pub mod olean;
 pub mod rules;
 pub mod text_size;
 
