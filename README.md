@@ -9,6 +9,8 @@ run Lean unless you pass `--verify`.
 - Fast after the first run: the index is cached and reused.
 - Machine-readable: text, unified diff, or a stable JSON report.
 
+[![lean-ruff — a cyberpunk magnifying glass over a Babylonian cuneiform stele](docs/hero-16x9.png)](docs/hero-16x9.md)
+
 ## Quickstart
 
 ```bash

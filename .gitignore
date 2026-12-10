@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 .venv/
 dist/
+docs/hero-16x9/
