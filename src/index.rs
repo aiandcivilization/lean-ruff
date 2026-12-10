@@ -15,11 +15,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::metadata;
+use crate::olean::{self, ModuleFlags};
 
 pub type ModuleId = u32;
 pub type SymbolId = u32;
 
-const CACHE_VERSION: u32 = 6;
+/// One module: its name, its source file and the `.olean` Lake builds from it.
+type ModuleSource = (String, PathBuf, PathBuf);
+
+const CACHE_VERSION: u32 = 7;
 
 /// A compact set of module ids, one bit per module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +134,8 @@ pub struct WorkspaceIndex {
     /// True when the module's built `.olean` exists in the workspace. An
     /// umbrella split must not add a module Lean cannot load.
     pub module_has_olean: Vec<bool>,
+    /// Capabilities read from the module's `.olean` extension table.
+    pub module_flags: Vec<ModuleFlags>,
     /// Lightest module exporting each symbol; `u32::MAX` when unknown.
     pub symbol_to_lightest_module: Vec<ModuleId>,
     /// Symbols exported by more than one module.
@@ -158,6 +164,7 @@ impl WorkspaceIndex {
             module_has_instance: Vec::new(),
             module_has_notation: Vec::new(),
             module_has_olean: Vec::new(),
+            module_flags: Vec::new(),
             symbol_to_lightest_module: Vec::new(),
             ambiguous_symbols: BitSet::default(),
             deprecated_renames: HashMap::new(),
@@ -230,20 +237,39 @@ impl WorkspaceIndex {
     }
 
     fn build_from_modules(
-        modules: Vec<(String, PathBuf, bool)>,
+        modules: Vec<ModuleSource>,
         manifest_hash: String,
         local_fingerprint: String,
     ) -> Self {
-        let parsed: Vec<(String, metadata::FileMetadata)> = modules
+        let parsed: Vec<(String, metadata::FileMetadata, ModuleFlags, bool)> = modules
             .par_iter()
-            .map(|(module, path, _)| {
+            .map(|(module, path, olean_path)| {
+                // The compiled module is the source of truth: it lists every
+                // exported constant, including generated ones (to_additive,
+                // deriving, simp lemmas), plus the extension table. The source
+                // scan stays as a fallback when no .olean is available.
+                if let Some(summary) = olean::read_summary(olean_path) {
+                    let metadata = metadata::FileMetadata {
+                        imports: summary.imports,
+                        declarations: summary.declarations,
+                        deprecated: summary.aliases,
+                        has_instance: summary.flags.contains(ModuleFlags::HAS_INSTANCE),
+                        has_notation: summary.flags.contains(ModuleFlags::HAS_NOTATION),
+                    };
+                    return (module.clone(), metadata, summary.flags, true);
+                }
                 let source = fs::read_to_string(path).unwrap_or_default();
-                (module.clone(), metadata::scan(&source))
+                (
+                    module.clone(),
+                    metadata::scan(&source),
+                    ModuleFlags::default(),
+                    false,
+                )
             })
             .collect();
 
         let module_count = parsed.len();
-        let id_to_module: Vec<String> = parsed.iter().map(|(name, _)| name.clone()).collect();
+        let id_to_module: Vec<String> = parsed.iter().map(|(name, ..)| name.clone()).collect();
         let module_to_id: HashMap<String, ModuleId> = id_to_module
             .iter()
             .enumerate()
@@ -251,7 +277,7 @@ impl WorkspaceIndex {
             .collect();
 
         let mut direct: Vec<Vec<ModuleId>> = vec![Vec::new(); module_count];
-        for (id, (_, file)) in parsed.iter().enumerate() {
+        for (id, (_, file, ..)) in parsed.iter().enumerate() {
             for import in &file.imports {
                 if let Some(&target) = module_to_id.get(import) {
                     if target != id as ModuleId {
@@ -267,7 +293,7 @@ impl WorkspaceIndex {
         let module_weight: Vec<u32> = strict_ancestors.iter().map(BitSet::count_ones).collect();
 
         let mut all_symbols: HashSet<String> = HashSet::new();
-        for (_, file) in &parsed {
+        for (_, file, ..) in &parsed {
             for symbol in &file.declarations {
                 all_symbols.insert(symbol.clone());
             }
@@ -283,7 +309,7 @@ impl WorkspaceIndex {
 
         let module_symbols: Vec<Vec<SymbolId>> = parsed
             .iter()
-            .map(|(_, file)| {
+            .map(|(_, file, ..)| {
                 let mut ids: Vec<SymbolId> = file
                     .declarations
                     .iter()
@@ -327,7 +353,7 @@ impl WorkspaceIndex {
         }
 
         let mut deprecated_renames = HashMap::new();
-        for (_, file) in &parsed {
+        for (_, file, ..) in &parsed {
             for (old_name, new_name) in &file.deprecated {
                 if let (Some(&old_id), Some(&new_id)) =
                     (symbol_to_id.get(old_name), symbol_to_id.get(new_name))
@@ -351,9 +377,19 @@ impl WorkspaceIndex {
             package_symbol_count: parsed_symbol_count,
             local_symbol_to_id: HashMap::new(),
             module_symbols,
-            module_has_instance: parsed.iter().map(|(_, file)| file.has_instance).collect(),
-            module_has_notation: parsed.iter().map(|(_, file)| file.has_notation).collect(),
-            module_has_olean: modules.iter().map(|(_, _, has_olean)| *has_olean).collect(),
+            module_has_instance: parsed
+                .iter()
+                .map(|(_, file, ..)| file.has_instance)
+                .collect(),
+            module_has_notation: parsed
+                .iter()
+                .map(|(_, file, ..)| file.has_notation)
+                .collect(),
+            module_has_olean: modules
+                .iter()
+                .map(|(_, _, olean_path)| olean_path.is_file())
+                .collect(),
+            module_flags: parsed.iter().map(|(_, _, flags, _)| *flags).collect(),
             symbol_to_lightest_module,
             ambiguous_symbols,
             deprecated_renames,
@@ -471,12 +507,12 @@ struct LocalModule {
 fn scan_local(repo_root: &Path) -> Vec<LocalModule> {
     collect_local_modules(repo_root)
         .par_iter()
-        .map(|(name, path, has_olean)| {
+        .map(|(name, path, olean)| {
             let source = fs::read_to_string(path).unwrap_or_default();
             LocalModule {
                 name: name.clone(),
                 metadata: metadata::scan(&source),
-                has_olean: *has_olean,
+                has_olean: olean.is_file(),
             }
         })
         .collect()
@@ -531,6 +567,7 @@ fn merge_local(
             .module_has_notation
             .push(module.metadata.has_notation);
         packages.module_has_olean.push(module.has_olean);
+        packages.module_flags.push(ModuleFlags::default());
         packages.strict_ancestors.push(BitSet::new(total));
         packages.module_weight.push(0);
     }
@@ -672,7 +709,7 @@ fn cache_path(repo_root: &Path) -> PathBuf {
     repo_root.join(".autoresearch").join("lean_ruff_index.bin")
 }
 
-fn collect_package_modules(repo_root: &Path) -> Vec<(String, PathBuf, bool)> {
+fn collect_package_modules(repo_root: &Path) -> Vec<ModuleSource> {
     let packages = repo_root.join(".lake").join("packages");
     let mut roots: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&packages) {
@@ -693,7 +730,7 @@ fn collect_package_modules(repo_root: &Path) -> Vec<(String, PathBuf, bool)> {
     collect_from_roots(roots)
 }
 
-fn collect_local_modules(repo_root: &Path) -> Vec<(String, PathBuf, bool)> {
+fn collect_local_modules(repo_root: &Path) -> Vec<ModuleSource> {
     let local = repo_root.join("lean");
     if !local.is_dir() {
         return Vec::new();
@@ -709,8 +746,8 @@ fn collect_local_modules(repo_root: &Path) -> Vec<(String, PathBuf, bool)> {
     )])
 }
 
-fn collect_from_roots(roots: Vec<(PathBuf, PathBuf, PathBuf)>) -> Vec<(String, PathBuf, bool)> {
-    let mut modules: HashMap<String, (PathBuf, bool)> = HashMap::new();
+fn collect_from_roots(roots: Vec<(PathBuf, PathBuf, PathBuf)>) -> Vec<ModuleSource> {
+    let mut modules: HashMap<String, (PathBuf, PathBuf)> = HashMap::new();
     for (search_root, module_root, build_root) in roots {
         let walker = WalkBuilder::new(&search_root)
             .hidden(false)
@@ -735,13 +772,13 @@ fn collect_from_roots(roots: Vec<(PathBuf, PathBuf, PathBuf)>) -> Vec<(String, P
             let olean = build_root.join(relative).with_extension("olean");
             modules
                 .entry(module)
-                .or_insert_with(|| (path.to_path_buf(), olean.is_file()));
+                .or_insert_with(|| (path.to_path_buf(), olean));
         }
     }
 
-    let mut modules: Vec<(String, PathBuf, bool)> = modules
+    let mut modules: Vec<ModuleSource> = modules
         .into_iter()
-        .map(|(module, (path, has_olean))| (module, path, has_olean))
+        .map(|(module, (path, olean))| (module, path, olean))
         .collect();
     modules.sort_by(|left, right| left.0.cmp(&right.0));
     modules

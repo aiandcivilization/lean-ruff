@@ -7,6 +7,43 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- Read Lean 4 `.olean` v2 modules instead of regex-scanning their sources.
+  The reader decodes only `ModuleData.{imports, constNames, extraConstNames,
+  entries}` and skips `constants`, so it gets every exported constant that
+  Mathlib actually generates (`@[to_additive]`, `deriving`, `simp` lemmas,
+  `structure` projections) plus the extension table used for import safety:
+  instances, notations, `simp`, `ext`, `norm_cast`, `positivity`, `gcongr`.
+  Source scanning stays as the fallback for modules without a built `.olean`.
+- Alias pairs are read from the Lean and Batteries alias extensions, so
+  `alias` renames feed the deprecation suggestions.
+- Per-module capability flags (`ModuleFlags`) stored in the index.
+
+### Changed
+
+- Tactic detection is token-based. A regex word boundary matched `Nat.choose`
+  as the `choose` tactic, and missed `ring_nf!`; both are fixed.
+- Umbrella splitting re-adds the providers of the symbols the file really
+  uses, including projections such as `(p + 1).primeFactors`. A projection
+  with one provider adds that module; two or three possible providers keep
+  the umbrella; four or more are treated as generic dot notation.
+- `remove_unused_tactic_imports` now marks the fix unsafe: a tactic module
+  also exports lemmas and instances.
+- `check` keeps `Mathlib.Tactic` when no mapped tactic is used instead of
+  replacing it with nothing.
+
+### Fixed
+
+- `Backbone.lean` (lab) lost `Nat.primeFactors` and
+  `Nat.dvd_of_mem_primeFactors` when the aggressive fix pruned
+  `Mathlib.Data.Nat.PrimeFin`: the index blamed `Nat.Prime.Basic`. The
+  `.olean` index names the real provider, and the projection matcher sees
+  `(p + 1).primeFactors`. The file now compiles after `--fix --unsafe-fixes`.
+- Cache format version 7.
+
 ## [0.2.3] - 2026-12-09
 
 ### Changed

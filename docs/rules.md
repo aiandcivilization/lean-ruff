@@ -29,13 +29,21 @@ and re-exported modules can be invisible to that analysis. Run
 **Severity:** warning. **Fix:** unsafe.
 
 An import of `Mathlib` or `Mathlib.Tactic` is removed and replaced by tactic
-modules selected from a fixed keyword table (`linarith`, `ring`, `omega`,
-`norm_num`, `positivity`, `push_neg`, `gcongr`, `field_simp`, and others). A
-`Mathlib` umbrella also adds symbol providers for qualified names in the file,
-chosen from the index.
+modules selected from a fixed table (`linarith`, `ring`, `omega`, `norm_num`,
+`positivity`, `push_neg`, `gcongr`, `field_simp`, and others). Tactics are
+matched on identifier tokens, so `Nat.choose` is a constant, not the `choose`
+tactic, and `ring_nf!` is detected.
 
-Both umbrellas are removed when both are present. Explicit imports that already
-exist are preserved unless another import rule removes them.
+The umbrella also carried every symbol of its cone, so the rule re-adds the
+provider of each symbol the file references. Qualified names are exact;
+projections such as `(p + 1).primeFactors` are resolved when exactly one
+module in the cone provides that field name. A field with several providers
+(`.symm`, `.mp`, `.le`) is generic dot notation and neither adds an import nor
+blocks the split; run `--verify` when the file relies on one of them.
+
+The umbrella is kept when no mapped tactic is used, when a mapped module is
+not built, or when the Mathlib index is incomplete. Explicit imports that
+already exist are preserved unless another import rule removes them.
 
 Before adding a module, the rule checks the workspace index. A module that
 exists but has no built `.olean` keeps the umbrella and produces a warning. A
@@ -77,14 +85,15 @@ Known limits:
 
 ## F401 - unused tactic import and exclusive-cone leaf
 
-**Severity:** warning. **Fix:** safe for tactic removal, unsafe for leaf
+**Severity:** warning. **Fix:** unsafe for both tactic removal and leaf
 pruning.
 
 F401 has two modes.
 
 **Unused tactic module.** A module in the built-in tactic table is imported but
-its keyword never appears in the file body. The module is removed. This is
-marked Safe.
+none of its tactic names appears in the file body. The module is removed. This
+is marked Unsafe: a tactic module also exports lemmas, instances and `simp`
+sets.
 
 **Exclusive-cone leaf.** For a non-tactic module, the rule computes the set of
 modules reachable only through that import (its exclusive cone). It keeps the
