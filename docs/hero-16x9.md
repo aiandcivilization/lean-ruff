@@ -8,4 +8,4 @@ Prompt:
 
 > An intricate steampunk magnifying glass apparatus with articulated brass arms, multiple stacked lenses, exposed gears, rivets, copper coils and a mechanical iris, hovering over and analyzing a massive brutal monolithic obsidian Babylonian stele carved with deep cuneiform wedges, the lens projecting a warm amber beam that makes the ancient script glow, black volcanic glass, steam and brass dust, dark vault background, dramatic chiaroscuro, cinematic rim light, hyper-detailed, 16:9 banner composition, clean negative space on the left, no text, no letters, no people.
 
-The four raw frames and the grid were delivered to Telegram. The selected frame 2 is tracked here.
+The four raw frames and the grid were delivered to Telegram. The selected frame 0 (side apparatus, articulated arm over the stele) is tracked here.

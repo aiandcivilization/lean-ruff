@@ -1,15 +1,20 @@
-# lean-ruff
+<h1 align="center">lean-ruff</h1>
 
-A Ruff/ty-inspired linter, import minimizer and syntax auto-fixer for Lean 4
-and Mathlib. It analyses source text and the local import graph. It does not
-run Lean unless you pass `--verify`.
+<p align="center">
+  A Ruff/ty-inspired linter, import minimizer and syntax auto-fixer for Lean 4 and Mathlib.<br/>
+  It analyses source text and the local import graph. It does not run Lean unless you pass <code>--verify</code>.
+</p>
+
+<p align="center">
+  <a href="docs/hero-16x9.md">
+    <img src="docs/hero-16x9.png" width="100%" alt="lean-ruff — a steampunk magnifying apparatus analyzing a Babylonian obsidian stele">
+  </a>
+</p>
 
 - Safe by default: only semantics-preserving fixes run without a flag.
 - Import-aware: builds a bitset DAG of `lean/` and `.lake/packages/*`.
 - Fast after the first run: the index is cached and reused.
 - Machine-readable: text, unified diff, or a stable JSON report.
-
-[![lean-ruff — a steampunk magnifying apparatus analyzing a Babylonian obsidian stele](docs/hero-16x9.png)](docs/hero-16x9.md)
 
 ## Quickstart
 
