@@ -89,9 +89,24 @@ pub fn scan(source: &str) -> FileMetadata {
 
     for capture in DECL_RE.captures_iter(&masked) {
         if let Some(name) = capture.get(1) {
-            metadata.declarations.push(name.as_str().to_string());
-            if let Some(short) = name.as_str().rsplit('.').next() {
-                metadata.declarations.push(short.to_string());
+            // A declaration inside a namespace block is only known by its
+            // qualified name. Pushing the bare name too attributed e.g.
+            // EReal.abs_mul to the root symbol `abs_mul`, marking it
+            // ambiguous and hiding the real root provider
+            // (Mathlib.Algebra.Order.Ring.Abs). Root declarations keep
+            // their short name; namespaced ones are qualified here (the
+            // qualified_declarations pass below adds the same names).
+            let start = capture.get(0).map_or(0, |matched| matched.start());
+            let namespace = namespace_at(&masked, start);
+            if namespace.is_empty() {
+                metadata.declarations.push(name.as_str().to_string());
+                if let Some(short) = name.as_str().rsplit('.').next() {
+                    metadata.declarations.push(short.to_string());
+                }
+            } else {
+                metadata
+                    .declarations
+                    .push(format!("{}.{}", namespace.join("."), name.as_str()));
             }
         }
     }

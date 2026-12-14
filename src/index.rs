@@ -23,7 +23,7 @@ pub type SymbolId = u32;
 /// One module: its name, its source file and the `.olean` Lake builds from it.
 type ModuleSource = (String, PathBuf, PathBuf);
 
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 8;
 
 /// A compact set of module ids, one bit per module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

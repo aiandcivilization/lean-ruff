@@ -353,30 +353,13 @@ fn expand_umbrella(
         ));
         return;
     }
-    if matched.is_empty() && !skipped.is_empty() {
-        diagnostics.push(Diagnostic::new(
-            "I001",
-            Severity::Warning,
-            range,
-            format!(
-                "Umbrella kept: no mapped tactic module is available in this Mathlib (skipped: {})",
-                skipped.join(", ")
-            ),
-        ));
-        return;
-    }
-
-    if matched.is_empty() {
-        // No mapped tactic: the umbrella may still be imported for its
-        // lemmas, its instances or a notation. Keeping it is the safe move.
-        diagnostics.push(Diagnostic::new(
-            "I001",
-            Severity::Warning,
-            range,
-            "Umbrella kept: no mapped Mathlib tactic is used by this file",
-        ));
-        return;
-    }
+    // No mapped tactic is not a reason to keep the umbrella by itself:
+    // a file using only core tactics (decide, omega, simp) plus Mathlib
+    // lemmas (Nat.choose) still gains from splitting into the providers of
+    // the symbols it references. The provider answer is computed below and
+    // only then decides, together with the no-provider guard, whether the
+    // umbrella may go. The resulting fix stays Unsafe and --verify rolls
+    // back when a dropped notation or instance breaks elaboration.
 
     // The umbrella also carried every symbol of its cone. Re-add the
     // providers of the symbols this file references, including the ones it
@@ -394,7 +377,51 @@ fn expand_umbrella(
         .filter(|module| module.as_str() != "Mathlib" && module.as_str() != "Mathlib.Tactic")
         .cloned()
         .collect();
+    let before_expand = plan.candidates.clone();
     let added_symbols = expand_mathlib_symbols(index, plan, refs, removed, &survivors);
+
+    // A referenced indexed symbol with no covering provider (ambiguous
+    // short name, or a provider module without a built .olean) would be
+    // lost with the umbrella. Roll the expansion back and keep it; this
+    // is the symbol-level analogue of the unavailable-tactic guard.
+    let coverage: Vec<String> = plan
+        .candidates
+        .iter()
+        .filter(|module| module.as_str() != "Mathlib" && module.as_str() != "Mathlib.Tactic")
+        .cloned()
+        .collect();
+    if let Some(symbol) = has_uncovered_exact_provider(index, refs, &coverage) {
+        plan.candidates = before_expand;
+        diagnostics.push(Diagnostic::new(
+            "I001",
+            Severity::Warning,
+            range,
+            format!(
+                "Umbrella kept: indexed symbol `{symbol}` referenced by this file has no covering provider module (ambiguous name or unbuilt .olean)"
+            ),
+        ));
+        return;
+    }
+
+    if matched.is_empty()
+        && added_symbols == 0
+        && !can_drop_umbrella_without_providers(lexed, index, &survivors)
+    {
+        // No tactic module and no symbol provider: the umbrella may be
+        // carried only for a notation or an instance this index cannot
+        // attribute to a provider (for example a big-operator or number
+        // notation, or an unqualified Mathlib name). Keep it instead of
+        // emitting a fix that would leave the file unelaborable. When no
+        // such reference is found the file needs no Mathlib import at all
+        // (pure Lean core) and dropping the umbrella is the Unsafe fix.
+        diagnostics.push(Diagnostic::new(
+            "I001",
+            Severity::Warning,
+            range,
+            "Umbrella kept: no mapped Mathlib tactic and no symbol provider covers this file (notation or instance use suspected)",
+        ));
+        return;
+    }
 
     plan.remove("Mathlib");
     plan.remove("Mathlib.Tactic");
@@ -429,6 +456,88 @@ fn expand_umbrella(
     ));
 }
 
+/// First exactly-referenced indexed symbol with no provider after expansion.
+///
+/// Returns the symbol name when a non-local symbol has no single provider
+/// (`provider_of` refuses ambiguous short names) or its lightest provider
+/// module is not covered by the surviving-plus-added imports (for example
+/// because that module has no built `.olean`, so `push_required` skipped
+/// it). Dropping the umbrella then would lose the identifier, so the
+/// caller keeps it.
+///
+/// Single-character names are ignored: in a proof body they are almost
+/// always bound variables (hypotheses `h`, points `x`), not global
+/// constants, and indexed short names like `a` exist for unrelated
+/// declarations in other namespaces.
+fn has_uncovered_exact_provider(
+    index: &WorkspaceIndex,
+    refs: &BodyRefs<'_>,
+    coverage: &[String],
+) -> Option<String> {
+    for &symbol in &refs.exact {
+        let name = index.symbol_name(symbol);
+        if name.chars().count() == 1 || index.local_symbol_to_id.contains_key(name) {
+            continue;
+        }
+        match index.provider_of(name) {
+            Some(provider) => {
+                if !provider_is_covered(index, coverage, provider) {
+                    return Some(name.to_string());
+                }
+            }
+            None => return Some(name.to_string()),
+        }
+    }
+    None
+}
+/// Whether dropping an umbrella that yielded no provider is provably
+/// harmless for this file.
+///
+/// True when the masked body holds no Mathlib-only notation glyph and every
+/// indexed identifier either is local to the workspace, is provided by a
+/// surviving import, or is not provided by a Mathlib module. An indexed
+/// Mathlib name with no covering survivor (including an ambiguous
+/// unqualified name, for which provider_of returns None) blocks the drop:
+/// the umbrella may be its only route into scope. Core syntax glyphs
+/// (forall, exists, arrows, membership) are deliberately absent from the
+/// list: they are Lean notation and need no Mathlib import.
+fn can_drop_umbrella_without_providers(
+    lexed: &LexedFile,
+    index: &WorkspaceIndex,
+    survivors: &[String],
+) -> bool {
+    // Big operators, number-type notations and the empty-set notation are
+    // defined by Mathlib modules, not by Lean core. A file using one of
+    // them without any exact symbol provider still needs its umbrella.
+    const MATHLIB_GLYPHS: &[char] = &['∑', '∏', 'ℤ', 'ℚ', 'ℝ', 'ℂ', 'ℍ', 'ℕ', 'ℙ', '∅', 'ⅇ'];
+    if lexed.body.chars().any(|c| MATHLIB_GLYPHS.contains(&c)) {
+        return false;
+    }
+    for token in &lexed.idents {
+        let text = token.text.as_str();
+        if index.local_symbol_to_id.contains_key(text) {
+            continue;
+        }
+        if index.symbol_id(text).is_none() {
+            continue;
+        }
+        match index.provider_of(text) {
+            Some(provider) => {
+                if index.module_name(provider).starts_with("Mathlib.")
+                    && !provider_is_covered(index, survivors, provider)
+                {
+                    return false;
+                }
+            }
+            // Indexed but without a single provider (ambiguous short name
+            // or no lightest module recorded): cannot prove the umbrella
+            // is not the route that brings this name into scope.
+            None => return false,
+        }
+    }
+    true
+}
+
 /// Resolve the providers a file needs after losing its umbrella.
 ///
 /// Exact names are reliable. A projection such as (p + 1).primeFactors only
@@ -449,7 +558,14 @@ fn expand_mathlib_symbols(
 
     for &symbol in &refs.exact {
         let name = index.symbol_name(symbol);
-        if !name.contains('.') {
+        // Root-level Mathlib lemmas (abs_mul, abs_of_nonneg) have no dot
+        // in their name. Skipping them dropped their providers when the
+        // umbrella went away (Unknown identifier abs_mul). provider_of
+        // already refuses ambiguous short names, so an unqualified
+        // reference with exactly one declaring module resolves to that
+        // module; workspace-local names are not the umbrella's business
+        // (their imports survive in the plan).
+        if index.local_symbol_to_id.contains_key(name) {
             continue;
         }
         if let Some(provider) = index.provider_of(name) {
