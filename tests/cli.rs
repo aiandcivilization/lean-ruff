@@ -32,6 +32,22 @@ fn workspace(test_source: &str) -> TempDir {
             ".lake/packages/mathlib/Mathlib/Data/Real/Basic.lean",
             "import Mathlib.Data.Int.Basic\ntheorem real_foo : True := trivial\n",
         ),
+        (
+            ".lake/packages/mathlib/Mathlib/Data/Nat/Choose/Basic.lean",
+            "theorem Nat.choose_two : True := trivial\n",
+        ),
+        (
+            ".lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Data/Nat/Choose/Basic.olean",
+            "",
+        ),
+        (
+            ".lake/packages/mathlib/Mathlib/Algebra/Order/Ring/Abs.lean",
+            "lemma abs_mul_foo : True := trivial\n",
+        ),
+        (
+            ".lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Algebra/Order/Ring/Abs.olean",
+            "",
+        ),
         ("lean/A.lean", "import B\ntheorem a : True := trivial\n"),
         ("lean/B.lean", "import C\ntheorem b : True := trivial\n"),
         ("lean/C.lean", "theorem c : True := trivial\n"),
@@ -186,6 +202,108 @@ fn umbrella_split_requires_unsafe() {
     );
 }
 
+#[test]
+fn umbrella_without_tactic_splits_to_symbol_provider() {
+    let dir = workspace("import Mathlib\ntheorem t : True := Nat.choose_two\n");
+    let test_file = dir.path().join("lean/Test.lean");
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--quiet"])
+        .assert()
+        .success();
+    let safe = fs::read_to_string(&test_file).expect("read Test.lean after the safe fix");
+    assert!(
+        safe.lines().any(|line| line.trim() == "import Mathlib"),
+        "safe mode must not split the umbrella, got: {safe}"
+    );
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--unsafe-fixes", "--quiet"])
+        .assert()
+        .success();
+    let unsafe_fixed = fs::read_to_string(&test_file).expect("read Test.lean after --unsafe-fixes");
+    assert!(
+        unsafe_fixed.contains("import Mathlib.Data.Nat.Choose.Basic"),
+        "expected the Nat.choose provider import, got: {unsafe_fixed}"
+    );
+    assert!(
+        !unsafe_fixed
+            .lines()
+            .any(|line| line.trim() == "import Mathlib"),
+        "the bare umbrella import must be gone, got: {unsafe_fixed}"
+    );
+}
+
+#[test]
+fn umbrella_without_tactic_or_provider_drops_for_core_file() {
+    let dir = workspace("import Mathlib.Tactic\ntheorem t : True := trivial\n");
+    let test_file = dir.path().join("lean/Test.lean");
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--quiet"])
+        .assert()
+        .success();
+    let safe = fs::read_to_string(&test_file).expect("read Test.lean after the safe fix");
+    assert!(
+        safe.contains("import Mathlib.Tactic"),
+        "safe mode must not drop the umbrella, got: {safe}"
+    );
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--unsafe-fixes", "--quiet"])
+        .assert()
+        .success();
+    let unsafe_fixed = fs::read_to_string(&test_file).expect("read Test.lean after --unsafe-fixes");
+    assert!(
+        !unsafe_fixed
+            .lines()
+            .any(|line| line.trim().starts_with("import ")),
+        "a pure-core file must end with zero imports, got: {unsafe_fixed}"
+    );
+    assert!(
+        unsafe_fixed.contains("theorem t : True := trivial"),
+        "the declaration must survive the fix, got: {unsafe_fixed}"
+    );
+}
+
+#[test]
+fn umbrella_kept_when_mathlib_symbol_has_no_provider_cover() {
+    let dir = workspace("import Mathlib.Tactic\ntheorem t : True := real_foo\n");
+    let test_file = dir.path().join("lean/Test.lean");
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--unsafe-fixes", "--quiet"])
+        .assert()
+        .success();
+    let content = fs::read_to_string(&test_file).expect("read Test.lean after --unsafe-fixes");
+    assert!(
+        content.contains("import Mathlib.Tactic"),
+        "an unresolved Mathlib symbol must keep the umbrella, got: {content}"
+    );
+}
+
+#[test]
+fn umbrella_split_resolves_dotless_root_symbol_provider() {
+    // Regression: root-level lemmas such as abs_mul have no dot in their
+    // name; the umbrella expansion skipped them and dropped their
+    // provider module, leaving `Unknown identifier abs_mul`.
+    let dir = workspace("import Mathlib\ntheorem t : True := abs_mul_foo\n");
+    let test_file = dir.path().join("lean/Test.lean");
+
+    lean_ruff(dir.path())
+        .args(["--fix", "--unsafe-fixes", "--quiet"])
+        .assert()
+        .success();
+    let fixed = fs::read_to_string(&test_file).expect("read Test.lean after --unsafe-fixes");
+    assert!(
+        fixed.contains("import Mathlib.Algebra.Order.Ring.Abs"),
+        "expected the abs_mul_foo provider import, got: {fixed}"
+    );
+    assert!(
+        !fixed.lines().any(|line| line.trim() == "import Mathlib"),
+        "the bare umbrella import must be gone, got: {fixed}"
+    );
+}
 #[test]
 fn no_lean_toolchain_is_required() {
     let dir = workspace("theorem t : True := trivial\n");
